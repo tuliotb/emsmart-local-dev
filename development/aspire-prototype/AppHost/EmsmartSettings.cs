@@ -23,6 +23,7 @@ internal sealed class EmsmartSettings
     public bool MountDockerSocket { get; }
     public string Profile { get; }
     public bool ApiOnly => string.Equals(Profile, "api", StringComparison.OrdinalIgnoreCase);
+    public string OtlpTarget { get; }
     public bool IncludeFrontend { get; }
     public string? Frontend { get; }
     public string? IdentityVerification { get; }
@@ -60,6 +61,11 @@ internal sealed class EmsmartSettings
         if (Profile is not ("full" or "api"))
         {
             throw new InvalidOperationException($"Unknown Emsmart:Profile '{Profile}'. Choose 'full' or 'api'.");
+        }
+        OtlpTarget = configuration["Emsmart:OtlpTarget"] ?? (ApiOnly ? "lgtm" : "aspire");
+        if (OtlpTarget is not ("aspire" or "lgtm"))
+        {
+            throw new InvalidOperationException($"Unknown Emsmart:OtlpTarget '{OtlpTarget}'. Choose 'aspire' or 'lgtm'.");
         }
         IncludeFrontend = !ApiOnly && configuration.GetValue("Emsmart:IncludeFrontend", true);
         IncludeBillingRules = configuration.GetValue("Emsmart:IncludeBillingRules", !ApiOnly);
@@ -222,13 +228,23 @@ internal sealed class EmsmartSettings
                 .WithEnvironment("Serilog__WriteTo__0__Args__labels__0__key", "service_name")
                 .WithEnvironment("Serilog__WriteTo__0__Args__labels__0__value", app.Resource.Name);
         }
-        app.WithOtlpExporter(OtlpProtocol.Grpc).WithEnvironment(context =>
+        if (OtlpTarget == "lgtm")
         {
-            if (context.EnvironmentVariables.TryGetValue("OTEL_EXPORTER_OTLP_ENDPOINT", out var endpoint))
+            const string endpoint = "http://127.0.0.1:4317";
+            app.WithEnvironment("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
+                .WithEnvironment("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
+                .WithEnvironment("OpenTelemetry__Endpoint", endpoint);
+        }
+        else
+        {
+            app.WithOtlpExporter(OtlpProtocol.Grpc).WithEnvironment(context =>
             {
-                context.EnvironmentVariables["OpenTelemetry__Endpoint"] = endpoint;
-            }
-        });
+                if (context.EnvironmentVariables.TryGetValue("OTEL_EXPORTER_OTLP_ENDPOINT", out var endpoint))
+                {
+                    context.EnvironmentVariables["OpenTelemetry__Endpoint"] = endpoint;
+                }
+            });
+        }
     }
 
     public void ConfigureTlo(IResourceBuilder<ProjectResource> app)

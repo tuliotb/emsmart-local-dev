@@ -71,6 +71,8 @@ public class FlociAndDoctorTests
     [InlineData(@"  17 C:\dev\ems2\src\workerapp\WorkerApp.exe", "worker")]
     [InlineData("  17 dotnet run --project src/WorkerApp", "worker")]
     [InlineData("  17 /work/AspirePrototype.AppHost", "aspire")]
+    [InlineData("  17 /work/development/audit-inbox/bin/Debug/net10.0/AuditInbox", "audit-inbox")]
+    [InlineData(@"  17 dotnet C:\work\development\audit-inbox\AuditInbox.dll", "audit-inbox")]
     [InlineData(@"  17 C:\work\development\aspire-prototype\AppHost\AppHost.exe", "aspire")]
     [InlineData(@"  17 node C:\work\node_modules\@angular\cli\bin\ng.js serve", "frontend")]
     [InlineData("  17 node ./node_modules/@angular/cli/bin/ng.js serve", "frontend")]

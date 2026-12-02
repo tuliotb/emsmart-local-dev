@@ -16,13 +16,15 @@ internal sealed class AspireStack(string stateDirectory, ProcessRunner processes
 {
     internal const string LogRelayCommand = "__aspire-log-relay";
     private const int ApiPort = 5001;
+    internal const int AuditInboxPort = 5088;
     private const int DashboardPort = 15173;
+    private const string PortList = "5001, 5088, or 15173";
     private const string ApiUrl = "http://127.0.0.1:5001";
     private const string DashboardUrl = "http://localhost:15173";
     private static readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private static readonly TimeSpan _pollInterval = TimeSpan.FromMilliseconds(250);
     private readonly string _statePath = Path.Combine(stateDirectory, "stack.json");
-    private readonly Func<bool> _portsInUse = portsInUse ?? (() => PortsInUse(ApiPort, DashboardPort));
+    private readonly Func<bool> _portsInUse = portsInUse ?? (() => PortsInUse(ApiPort, AuditInboxPort, DashboardPort));
 
     internal static string StateDirectory()
     {
@@ -37,7 +39,7 @@ internal sealed class AspireStack(string stateDirectory, ProcessRunner processes
         using var running = GetRunningProcess(previous);
         if (running is not null || _portsInUse())
         {
-            throw new CliException("An Aspire stack is recorded or port 5001 or 15173 is in use. Run e2 down for a detached stack, or reuse the running stack.");
+            throw new CliException($"An Aspire stack is recorded or one of these ports is in use: {PortList}. Run e2 down for a detached stack, or reuse the running stack.");
         }
 
         File.Delete(_statePath);
@@ -147,7 +149,7 @@ internal sealed class AspireStack(string stateDirectory, ProcessRunner processes
         File.Delete(_statePath);
         var elapsedSeconds = Program.Seconds(timer);
         output.Result(new { ok = true, stoppedPid = appHost.Id, elapsedSeconds, portsFree = true },
-            $"Stopped Aspire PID {appHost.Id} in {elapsedSeconds}s. Ports 5001 and 15173 are free.");
+            $"Stopped Aspire PID {appHost.Id} in {elapsedSeconds}s. Ports 5001, 5088, and 15173 are free.");
         return 0;
     }
 
@@ -155,7 +157,7 @@ internal sealed class AspireStack(string stateDirectory, ProcessRunner processes
     {
         if (_portsInUse())
         {
-            throw new CliException("Port 5001 or 15173 is in use without a live detached Aspire process. Stop the running stack through its original launcher.");
+            throw new CliException($"One of these ports is in use without a live detached Aspire process: {PortList}. Stop the running stack through its original launcher.");
         }
         File.Delete(_statePath);
         output.Result(new { ok = true, alreadyStopped = true }, "Aspire is already stopped.");

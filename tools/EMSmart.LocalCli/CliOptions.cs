@@ -6,7 +6,9 @@ internal sealed class CliOptions
 {
     private static readonly string[] _commonOptions = ["--backend", "--db", "--json"];
     private static readonly string[] _valueOptions =
-        ["--backend", "--db", "--spec", "--spec-file", "--recipe", "--scenario", "--mode", "--seed", "--frontend", "--entity", "--only", "--wait-timeout"];
+        ["--backend", "--db", "--spec", "--spec-file", "--recipe", "--scenario", "--mode", "--seed", "--frontend", "--entity",
+            "--only", "--wait-timeout", "--otel", "--service", "--since", "--grep", "--level", "--limit", "--query", "--file",
+            "--trace-id", "--min-ms", "--id", "--action", "--field", "--search"];
     internal static readonly string[] SeedSources = ["--spec", "--spec-file", "--recipe", "--scenario"];
     private static readonly Dictionary<string, string[]> _commandOptions = new(StringComparer.Ordinal)
     {
@@ -19,8 +21,12 @@ internal sealed class CliOptions
         ["seed-list"] = [],
         ["seed-validate"] = ["--spec", "--spec-file", "--recipe"],
         ["clean"] = ["--yes"],
-        ["up"] = ["--frontend", "--no-billing-rules", "--with-migrations", "--only", "--no-frontend", "--detach", "--wait-timeout"],
-        ["down"] = []
+        ["up"] = ["--frontend", "--no-billing-rules", "--with-migrations", "--only", "--no-frontend", "--detach", "--wait-timeout", "--otel"],
+        ["down"] = [],
+        ["logs"] = ["--service", "--since", "--grep", "--level", "--limit"],
+        ["sql"] = ["--query", "--file", "--limit"],
+        ["traces"] = ["--service", "--since", "--trace-id", "--min-ms", "--limit"],
+        ["audit"] = ["--entity", "--id", "--action", "--field", "--search", "--limit", "--status"]
     };
 
     private readonly Dictionary<string, string> _options = new(StringComparer.Ordinal);
@@ -126,28 +132,50 @@ internal sealed class CliOptions
             }
             options.WaitTimeoutSeconds = seconds;
         }
+        if (options.Value("--otel") is { } otel && otel is not ("aspire" or "lgtm"))
+        {
+            throw new CliException("--otel must be aspire or lgtm.");
+        }
         return options;
+    }
+
+    public int IntegerOption(string flag, int fallback, int minimum = 1)
+    {
+        if (Value(flag) is not { } value)
+        {
+            return fallback;
+        }
+        if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var number) || number < minimum)
+        {
+            throw new CliException($"{flag} must be {(minimum == 0 ? "a nonnegative" : "a positive")} integer.");
+        }
+        return number;
     }
 
     public static string Usage(string command)
     {
-        const string common = " [--backend <path>] [--db <name>] [--json]";
+        const string json = " [--json]";
+        const string common = " [--backend <path>] [--db <name>]" + json;
         string[] usages =
         [
-            "doctor",
-            "db-init [--skip-br] [--force-rebuild] [--adopt]",
-            "migrate [--skip-br] [--force-rebuild] [--adopt]",
-            "build [api|worker|br|seeder|all] [--with-migrations] [--no-restore]",
-            "seed (--spec <json> | --spec-file <path> | --recipe <name-or-path> | --scenario <name>) [--mode upsert|append|reset-scenario] [--seed N] [--dry-run] [--yes]",
-            "seed-schema [--entity <Name>]",
-            "seed-list",
-            "seed-validate (--spec <json> | --spec-file <path> | --recipe <name-or-path>)",
-            "clean --yes",
-            "up [--only api] [--frontend <path>] [--no-frontend] [--no-billing-rules] [--with-migrations] [--detach] [--wait-timeout <seconds>]",
-            "down"
+            "doctor" + common,
+            "db-init [--skip-br] [--force-rebuild] [--adopt]" + common,
+            "migrate [--skip-br] [--force-rebuild] [--adopt]" + common,
+            "build [api|worker|br|seeder|all] [--with-migrations] [--no-restore]" + common,
+            "seed (--spec <json> | --spec-file <path> | --recipe <name-or-path> | --scenario <name>) [--mode upsert|append|reset-scenario] [--seed N] [--dry-run] [--yes]" + common,
+            "seed-schema [--entity <Name>]" + common,
+            "seed-list" + common,
+            "seed-validate (--spec <json> | --spec-file <path> | --recipe <name-or-path>)" + common,
+            "clean --yes" + common,
+            "up [--only api] [--frontend <path>] [--no-frontend] [--no-billing-rules] [--with-migrations] [--detach] [--wait-timeout <seconds>] [--otel aspire|lgtm]" + common,
+            "down" + common,
+            "logs [--service <name|all>] [--since <duration>] [--grep <text>] [--level <level>] [--limit <n>]" + json,
+            "sql --db <db> (--query <sql> | --file <path>) [--limit <n>]" + json,
+            "traces [--service <name>] [--since <duration>] [--trace-id <id>] [--min-ms <n>] [--limit <n>]" + json,
+            "audit [--entity <name>] [--id <entityId>] [--action <action>] [--field <field>] [--search <text>] [--limit <n>] [--status]" + json
         ];
         return "EMSmart local development commands" + Environment.NewLine +
             string.Join(Environment.NewLine, usages.Where(usage => command.Length == 0 || usage.Split(' ')[0] == command)
-                .Select(usage => $"  e2 {usage}{common}"));
+                .Select(usage => $"  e2 {usage}"));
     }
 }

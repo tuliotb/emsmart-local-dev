@@ -55,4 +55,8 @@ curl http://127.0.0.1:5001/_health/ready
 
 Use `curl.exe` in Windows PowerShell. The API accepts loopback requests without a bearer token. The [Aspire guide](development/aspire-prototype/README.md) covers the dashboard actions.
 
+Before stopping the stack, use `e2 logs --service api --since 5m` for recent logs, `e2 traces --service WebApi` for traces, `e2 sql --db my-fixtures-local --query "SELECT id FROM encounter"` for a read-only database query, or `e2 audit --status` to check the Audit Inbox consumer. Use `e2 audit --entity Encounter --id <id>` to see captured changes. Add `--json` to any of these commands for structured output.
+
+API-only mode sends traces to local Grafana Tempo by default. The full stack sends traces to the Aspire dashboard by default. Set `e2 up --otel aspire` or `e2 up --otel lgtm` to choose where traces go.
+
 Point AI agents at [AGENTS.md](AGENTS.md) or [CLAUDE.md](CLAUDE.md) and give them the database name they may use. Keep `dev.local.json` local.

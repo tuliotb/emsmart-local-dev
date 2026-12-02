@@ -74,6 +74,14 @@ internal static class Program
             {
                 return await new AspireStack(AspireStack.StateDirectory(), processes, output).DownAsync();
             }
+            if (options.Command == "sql")
+            {
+                return await SqlCommand.RunAsync(options, processes, output, cancellationToken);
+            }
+            if (options.Command is "logs" or "traces" or "audit")
+            {
+                return await ObservabilityCommands.RunAsync(options, output, cancellationToken);
+            }
             var toolingRoot = FindToolingRoot(AppContext.BaseDirectory) ?? FindToolingRoot(Directory.GetCurrentDirectory())
                 ?? throw new CliException("Could not locate the EMSmart tooling checkout. Run the launcher from development/.");
             var local = ReadLocalSettings(toolingRoot);
@@ -178,6 +186,10 @@ internal static class Program
         if (options.Has("--only"))
         {
             flags.Add("--Emsmart:Profile=api");
+        }
+        if (options.Value("--otel") is { } otel)
+        {
+            flags.Add($"--Emsmart:OtlpTarget={otel}");
         }
         if (options.Has("--no-frontend"))
         {

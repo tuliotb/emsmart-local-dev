@@ -98,7 +98,7 @@ IResourceBuilder<ProjectResource> AddApp(string name, string relativeProject, in
         options.ExcludeLaunchProfile = true;
         options.ExcludeKestrelEndpoints = true;
     });
-    settings.Configure(app, Path.GetDirectoryName(path)!, loki: !settings.ApiOnly);
+    settings.Configure(app, Path.GetDirectoryName(path)!);
     app.WithReference(database, "DefaultConnection")
         .WaitFor(database)
         .WaitFor(cache)
@@ -121,9 +121,9 @@ IResourceBuilder<ProjectResource>? billingRulesWorker = !settings.ApiOnly && set
     : null;
 var api = AddApp("api", "src/WebApi/WebAPI.csproj", 5001);
 
-if (!settings.ApiOnly && !settings.RealAws)
+if (!settings.RealAws)
 {
-    builder.AddProject("audit-inbox", Path.Combine(toolingRoot, "development/audit-inbox/AuditInbox.csproj"), options =>
+    var auditInbox = builder.AddProject("audit-inbox", Path.Combine(toolingRoot, "development/audit-inbox/AuditInbox.csproj"), options =>
         {
             options.ExcludeLaunchProfile = true;
             options.ExcludeKestrelEndpoints = true;
@@ -135,6 +135,10 @@ if (!settings.ApiOnly && !settings.RealAws)
         .WithEndpoint("http", endpoint => endpoint.TargetHost = "127.0.0.1")
         .WithHttpHealthCheck("/health")
         .WaitFor(aws);
+    if (settings.ApiOnly)
+    {
+        api.WaitFor(auditInbox);
+    }
 }
 
 void AddMigrations(string name, string migrationsProject, string startupProject, string context)

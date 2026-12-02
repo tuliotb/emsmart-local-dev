@@ -40,6 +40,21 @@ public class CliAndBuildTests
     }
 
     [Theory]
+    [InlineData("lgtm")]
+    [InlineData("aspire")]
+    public void UpPassesExplicitOtlpTarget(string target)
+    {
+        var options = CliOptions.Parse(["up", "--only", "api", "--otel", target, "--detach"]);
+        Assert.Contains($"--Emsmart:OtlpTarget={target}", Program.UpArguments(options, "."));
+    }
+
+    [Fact]
+    public void UpRejectsAnUnknownOtlpTarget()
+    {
+        Assert.Throws<CliException>(() => CliOptions.Parse(["up", "--otel", "invalid"]));
+    }
+
+    [Theory]
     [InlineData(true, true, "-p:SkipMigrations=false")]
     [InlineData(false, false, "-p:SkipMigrations=true")]
     [InlineData(false, true, "-p:SkipMigrations=true")]

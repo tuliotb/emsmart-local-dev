@@ -1,0 +1,337 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+using System.Text.Json;
+
+namespace EMSmart.LocalCli;
+
+internal static class ObservabilityCommands
+{
+    private const string LokiUrl = "http://127.0.0.1:3100/loki/api/v1/query_range";
+    private const string TempoUrl = "http://127.0.0.1:3000/api/datasources/proxy/uid/tempo";
+    private const string ContainerHint = "Run " + Doctor.StartContainersCommand + ".";
+    private const string AuditHint = "Start the stack with e2 up --only api --detach or e2 up.";
+    private const long NanosecondsPerSecond = 1_000_000_000;
+
+    internal sealed record LogEntry(string Timestamp, string Service, string Message);
+    internal sealed record TraceSummary(string TraceId, string RootServiceName, string RootTraceName,
+        string StartTimeUnixNano, long DurationMs, long? SpanCount);
+    internal sealed record TraceSpan(string SpanId, string ParentSpanId, string Service, string Name, string Kind,
+        double DurationMs, string StatusCode, Dictionary<string, object?> Attributes);
+
+    internal static Task<int> RunAsync(CliOptions options, ConsoleOutput output, CancellationToken cancellationToken) =>
+        options.Command switch
+        {
+            "logs" => LogsAsync(options, output, cancellationToken),
+            "traces" => TracesAsync(options, output, cancellationToken),
+            "audit" => AuditAsync(options, output, cancellationToken),
+            _ => throw new InvalidOperationException($"Unsupported evidence command '{options.Command}'.")
+        };
+
+    internal static TimeSpan ParseDuration(string duration)
+    {
+        var secondsPerUnit = duration.LastOrDefault() switch
+        {
+            's' => 1, 'm' => 60, 'h' => 3600, 'd' => 86400, _ => 0
+        };
+        if (secondsPerUnit == 0 ||
+            !int.TryParse(duration.AsSpan(0, duration.Length - 1), NumberStyles.None, CultureInfo.InvariantCulture, out var amount) ||
+            amount <= 0 || (long)amount * secondsPerUnit > TimeSpan.MaxValue.Ticks / TimeSpan.TicksPerSecond)
+        {
+            throw new CliException("--since must be a positive duration such as 30s, 5m, 2h, or 1d.");
+        }
+        return TimeSpan.FromTicks((long)amount * secondsPerUnit * TimeSpan.TicksPerSecond);
+    }
+
+    internal static string BuildLogQuery(string service, string? grep, string? level)
+    {
+        var query = service.Equals("all", StringComparison.OrdinalIgnoreCase)
+            ? """{service_name=~".+"}"""
+            : "{service_name=" + QuoteLogQl(service) + "}";
+        if (grep is not null)
+        {
+            query += " |= " + QuoteLogQl(grep);
+        }
+        if (level is not null)
+        {
+            var levels = level.ToLowerInvariant() switch
+            {
+                "trace" or "verbose" or "vrb" => "TRC|Trace|VRB|Verbose",
+                "debug" or "dbg" => "DBG|Debug",
+                "info" or "information" or "inf" => "INF|Info|Information",
+                "warn" or "warning" or "wrn" => "WRN|Warn|Warning",
+                "error" or "err" => "ERR|Error|FTL|Fatal|Critical",
+                "fatal" or "ftl" or "critical" => "FTL|Fatal|Critical",
+                _ => throw new CliException("--level accepts trace, debug, info, warning, error, or fatal.")
+            };
+            query += " |~ " + QuoteLogQl($@"(?i)\b({levels})\b");
+        }
+        return query;
+    }
+
+    private static string QuoteLogQl(string value) => "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"")
+        .Replace("\r", "\\r").Replace("\n", "\\n").Replace("\t", "\\t") + "\"";
+
+    internal static LogEntry[] ReadLogs(JsonElement payload, int limit)
+    {
+        if (Text(payload, "status") == "error")
+        {
+            throw new CliException($"Loki query failed: {Text(payload, "error")}");
+        }
+        var entries = new List<(long Timestamp, string Service, string Message)>();
+        foreach (var stream in Items(payload, "data", "result"))
+        {
+            var service = Text(Property(stream, "stream"), "service_name");
+            foreach (var value in Items(stream, "values"))
+            {
+                if (value.ValueKind == JsonValueKind.Array && value.GetArrayLength() >= 2 &&
+                    long.TryParse(value[0].ToString(), CultureInfo.InvariantCulture, out var timestamp) && timestamp >= 0 &&
+                    value[1].ValueKind == JsonValueKind.String)
+                {
+                    entries.Add((timestamp, service, Shorten(value[1].GetString()!, 8192)));
+                }
+            }
+        }
+        return entries.OrderByDescending(entry => entry.Timestamp).Take(limit).Reverse().Select(entry =>
+            new LogEntry(FormatTimestamp(entry.Timestamp), entry.Service, entry.Message)).ToArray();
+    }
+
+    private static string FormatTimestamp(long nanoseconds)
+    {
+        var seconds = DateTimeOffset.FromUnixTimeSeconds(nanoseconds / NanosecondsPerSecond);
+        return FormattableString.Invariant($"{seconds:yyyy-MM-dd'T'HH:mm:ss}.{nanoseconds % NanosecondsPerSecond:D9}Z");
+    }
+
+    private static async Task<int> LogsAsync(CliOptions options, ConsoleOutput output, CancellationToken cancellationToken)
+    {
+        var service = options.Value("--service") ?? "api";
+        if (string.IsNullOrWhiteSpace(service))
+        {
+            throw new CliException("--service requires a service name or all.");
+        }
+        var since = options.Value("--since") ?? "10m";
+        var (start, end) = TimeWindow(since);
+        var limit = options.IntegerOption("--limit", 50);
+        var query = BuildLogQuery(service, options.Value("--grep"), options.Value("--level"));
+        var url = WithQuery(LokiUrl, ("query", query), ("start", UnixNanoseconds(start)), ("end", UnixNanoseconds(end)),
+            ("direction", "backward"), ("limit", Invariant(limit)));
+        using var response = await GetJsonAsync(url, "Loki", ContainerHint, cancellationToken);
+        var entries = ReadLogs(response.RootElement, limit);
+        output.Result(new { ok = true, service, since, query, count = entries.Length, entries },
+            FormatLines(entries.Select(entry => $"{entry.Timestamp} [{entry.Service}] {entry.Message}"), "No matching logs."));
+        return 0;
+    }
+
+    internal static TraceSummary[] ReadTraceSearch(JsonElement payload, string? service, int minMs, int limit) =>
+        Items(payload, "traces")
+            .Where(trace => Text(trace, "traceID").Length > 0 && Number(trace, "durationMs") >= minMs &&
+                (string.IsNullOrEmpty(service) || Text(trace, "rootServiceName").Contains(service, StringComparison.OrdinalIgnoreCase) ||
+                    Text(trace, "serviceName").Contains(service, StringComparison.OrdinalIgnoreCase)))
+            .OrderByDescending(trace => Number(trace, "startTimeUnixNano"))
+            .Take(limit)
+            .Select(trace => new TraceSummary(Text(trace, "traceID"), Text(trace, "rootServiceName"), Text(trace, "rootTraceName"),
+                Text(trace, "startTimeUnixNano"), Number(trace, "durationMs"),
+                OptionalNumber(trace, "spanCount") ?? OptionalNumber(Property(trace, "spanSet"), "matched")))
+            .ToArray();
+
+    internal static TraceSpan[] ReadTraceSpans(JsonElement payload)
+    {
+        if (Property(payload, "trace") is { ValueKind: JsonValueKind.Object } trace)
+        {
+            payload = trace;
+        }
+        var spans = new List<(long Start, TraceSpan Span)>();
+        foreach (var batch in Items(payload, "batches").Concat(Items(payload, "resourceSpans")))
+        {
+            var resourceAttributes = ReadAttributes(Property(batch, "resource"));
+            var service = resourceAttributes.GetValueOrDefault("service.name") as string ?? "";
+            foreach (var scope in Items(batch, "scopeSpans").Concat(Items(batch, "instrumentationLibrarySpans")))
+            {
+                foreach (var span in Items(scope, "spans"))
+                {
+                    var start = Number(span, "startTimeUnixNano");
+                    var durationMs = Math.Max(0, Number(span, "endTimeUnixNano") - start) / 1_000_000d;
+                    var attributes = ReadAttributes(span);
+                    foreach (var spanEvent in Items(span, "events"))
+                    {
+                        foreach (var (key, value) in ReadAttributes(spanEvent))
+                        {
+                            attributes.TryAdd(key, value);
+                        }
+                    }
+                    var status = Text(Property(span, "status"), "code") switch
+                    {
+                        "" or "0" => "STATUS_CODE_UNSET",
+                        "1" => "STATUS_CODE_OK",
+                        "2" => "STATUS_CODE_ERROR",
+                        var code => code
+                    };
+                    spans.Add((start, new TraceSpan(Text(span, "spanId"), Text(span, "parentSpanId"), service,
+                        Text(span, "name"), Text(span, "kind"), durationMs, status, attributes)));
+                }
+            }
+        }
+        return spans.OrderBy(span => span.Start).Select(span => span.Span).ToArray();
+    }
+
+    private static Dictionary<string, object?> ReadAttributes(JsonElement owner, string property = "attributes")
+    {
+        var attributes = new Dictionary<string, object?>(StringComparer.Ordinal);
+        foreach (var attribute in Items(owner, property))
+        {
+            attributes[Text(attribute, "key")] = AttributeValue(Property(attribute, "value"));
+        }
+        return attributes;
+    }
+
+    private static object? AttributeValue(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+        foreach (var field in value.EnumerateObject())
+        {
+            return field.Name switch
+            {
+                "stringValue" => field.Value.GetString(),
+                "intValue" when long.TryParse(field.Value.ToString(), CultureInfo.InvariantCulture, out var number) => number,
+                "arrayValue" => Items(field.Value, "values").Select(AttributeValue).ToArray(),
+                "kvlistValue" => ReadAttributes(field.Value, "values"),
+                _ => field.Value.Clone()
+            };
+        }
+        return null;
+    }
+
+    private static async Task<int> TracesAsync(CliOptions options, ConsoleOutput output, CancellationToken cancellationToken)
+    {
+        var traceId = options.Value("--trace-id");
+        if (traceId is not null)
+        {
+            if (traceId.Length is < 1 or > 32 || !traceId.All(char.IsAsciiHexDigit))
+            {
+                throw new CliException("--trace-id must be a hexadecimal Tempo trace ID.");
+            }
+            using var response = await GetJsonAsync($"{TempoUrl}/api/traces/{traceId}", "Grafana/Tempo", ContainerHint, cancellationToken);
+            var spans = ReadTraceSpans(response.RootElement);
+            output.Result(new { ok = true, traceId, spanCount = spans.Length, spans },
+                FormatLines(spans.Select(span => FormattableString.Invariant(
+                    $"{span.DurationMs,9:0.###} ms [{span.Service}] {span.Name} {span.StatusCode}")), "No spans found."));
+            return 0;
+        }
+
+        var (start, end) = TimeWindow(options.Value("--since") ?? "10m");
+        var limit = options.IntegerOption("--limit", 50);
+        var minMs = options.IntegerOption("--min-ms", 0, minimum: 0);
+        // Match all spans so Tempo returns their count, but only request one sample per trace.
+        var url = WithQuery(TempoUrl + "/api/search", ("start", Invariant(start.ToUnixTimeSeconds())),
+            ("end", Invariant(end.ToUnixTimeSeconds() + 1)), ("limit", Invariant(limit)),
+            ("q", "{ true }"), ("spss", "1"), ("minDuration", minMs == 0 ? null : Invariant(minMs) + "ms"));
+        using var search = await GetJsonAsync(url, "Grafana/Tempo", ContainerHint, cancellationToken);
+        var traces = ReadTraceSearch(search.RootElement, options.Value("--service"), minMs, limit);
+        output.Result(new { ok = true, count = traces.Length, traces },
+            FormatLines(traces.Select(trace =>
+                $"{trace.TraceId} {trace.DurationMs,7} ms [{trace.RootServiceName}] {trace.RootTraceName}"), "No matching traces."));
+        return 0;
+    }
+
+    internal static string AuditPath(CliOptions options)
+    {
+        if (options.Has("--status"))
+        {
+            return "/api/status";
+        }
+        return WithQuery("/api/events", ("entity", options.Value("--entity")), ("entityId", options.Value("--id")),
+            ("action", options.Value("--action")), ("field", options.Value("--field")), ("search", options.Value("--search")),
+            ("limit", Invariant(options.IntegerOption("--limit", 50))));
+    }
+
+    private static async Task<int> AuditAsync(CliOptions options, ConsoleOutput output, CancellationToken cancellationToken)
+    {
+        var url = $"http://127.0.0.1:{AspireStack.AuditInboxPort}" + AuditPath(options);
+        using var response = await GetJsonAsync(url, "Audit Inbox", AuditHint, cancellationToken);
+        var payload = response.RootElement;
+        if (options.Has("--status"))
+        {
+            var consumer = Property(payload, "consumer");
+            var error = Text(consumer, "error");
+            output.Result(payload, $"Audit Inbox {Text(consumer, "state")} at {Text(payload, "queueUrl")}" +
+                (error.Length == 0 ? "" : $"{Environment.NewLine}{error}"));
+        }
+        else
+        {
+            var rows = Items(payload, "rows");
+            output.Result(payload, FormatLines(rows.Select(row =>
+                $"{Text(row, "timestamp")} {Text(row, "entity")} #{Text(row, "entityId")} {Text(row, "action")} {Text(row, "field")} " +
+                $"{Text(row, "before")} -> {Text(row, "after")}"), "No matching audit events."));
+        }
+        return 0;
+    }
+
+    private static async Task<JsonDocument> GetJsonAsync(string url, string service, string hint, CancellationToken cancellationToken)
+    {
+        using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false })
+        {
+            Timeout = TimeSpan.FromSeconds(10)
+        };
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.Accept.ParseAdd("application/json");
+        try
+        {
+            using var response = await client.SendAsync(request, cancellationToken);
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                var code = (int)response.StatusCode;
+                var detail = Shorten(body.Trim(), 500);
+                throw new CliException($"{service} returned HTTP {code}: {detail}{(code >= 500 ? " " + hint : "")}");
+            }
+            return JsonDocument.Parse(body);
+        }
+        catch (Exception ex) when (ex is HttpRequestException ||
+                                   (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+        {
+            throw new CliException($"Could not reach {service} at {request.RequestUri!.GetLeftPart(UriPartial.Authority)}. {hint}");
+        }
+    }
+
+    private static (DateTimeOffset Start, DateTimeOffset End) TimeWindow(string since)
+    {
+        var end = DateTimeOffset.UtcNow;
+        var duration = ParseDuration(since);
+        if (duration > end - DateTimeOffset.UnixEpoch)
+        {
+            throw new CliException("--since extends before the Unix epoch. Choose a shorter duration.");
+        }
+        return (end - duration, end);
+    }
+
+    private static string WithQuery(string path, params (string Name, string? Value)[] parameters) =>
+        path + "?" + string.Join('&', parameters.Where(parameter => parameter.Value is not null)
+            .Select(parameter => $"{parameter.Name}={Uri.EscapeDataString(parameter.Value!)}"));
+
+    private static string UnixNanoseconds(DateTimeOffset time) => Invariant((time - DateTimeOffset.UnixEpoch).Ticks * 100);
+
+    private static string Invariant(long value) => value.ToString(CultureInfo.InvariantCulture);
+
+    private static string FormatLines(IEnumerable<string> lines, string empty) =>
+        string.Join(Environment.NewLine, lines.DefaultIfEmpty(empty));
+
+    private static JsonElement Property(JsonElement value, string name) =>
+        value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var result) ? result : default;
+
+    private static IEnumerable<JsonElement> Items(JsonElement value, string name) =>
+        Property(value, name) is { ValueKind: JsonValueKind.Array } array ? array.EnumerateArray() : [];
+
+    private static IEnumerable<JsonElement> Items(JsonElement value, string parent, string name) => Items(Property(value, parent), name);
+
+    private static string Text(JsonElement value, string name) => Property(value, name).ToString();
+
+    private static long? OptionalNumber(JsonElement value, string name) =>
+        long.TryParse(Text(value, name), NumberStyles.Integer, CultureInfo.InvariantCulture, out var number) ? number : null;
+
+    private static long Number(JsonElement value, string name) => OptionalNumber(value, name) ?? 0;
+
+    private static string Shorten(string value, int length) => value.Length <= length ? value :
+        value[..(char.IsHighSurrogate(value[length - 1]) ? length - 1 : length)] + "…";
+}

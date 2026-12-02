@@ -186,6 +186,16 @@ public sealed class AuditStore
 
     public object Query(IQueryCollection query)
     {
+        const int maxPageSize = 100;
+        var pageSize = maxPageSize;
+        if (query.ContainsKey("limit"))
+        {
+            if (!int.TryParse(query["limit"], NumberStyles.None, CultureInfo.InvariantCulture, out var limit) || limit < 1)
+            {
+                throw new ArgumentException("limit must be a positive integer.");
+            }
+            pageSize = Math.Min(limit, maxPageSize);
+        }
         var sortKey = string.IsNullOrEmpty(query["sort"]) ? "id" : query["sort"].ToString();
         if (!SortColumns.TryGetValue(sortKey, out var sortColumn))
         {
@@ -230,13 +240,14 @@ public sealed class AuditStore
         var direction = ascending ? "ASC" : "DESC";
         command.CommandText = "SELECT * FROM events" + Where(conditions)
             + (sortColumn == "id" ? $" ORDER BY id {direction}" : $" ORDER BY {sortColumn} {direction}, id {direction}")
-            + " LIMIT 101";
+            + " LIMIT $pageSize";
+        command.Parameters.AddWithValue("$pageSize", pageSize + 1);
         using var reader = command.ExecuteReader();
         var rows = new List<object>();
         string? cursor = null;
         while (reader.Read())
         {
-            if (rows.Count == 100)
+            if (rows.Count == pageSize)
             {
                 return new { rows, total, nextCursor = cursor };
             }

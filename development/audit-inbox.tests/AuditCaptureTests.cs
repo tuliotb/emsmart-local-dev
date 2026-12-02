@@ -110,6 +110,21 @@ public sealed class AuditCaptureTests : IDisposable
     }
 
     [Fact]
+    public void HonorsExplicitPageSizeAndReturnsTheNextCursor()
+    {
+        var store = new AuditStore(Options);
+        store.Capture(Message("one"));
+        store.Capture(Message("two"));
+        var first = Query(store, ("limit", "1"));
+        Assert.Equal(2, first.GetProperty("total").GetInt64());
+        Assert.Single(first.GetProperty("rows").EnumerateArray());
+        var second = Query(store, ("limit", "1"), ("before", first.GetProperty("nextCursor").GetString()!));
+        Assert.Single(second.GetProperty("rows").EnumerateArray());
+        Assert.Equal(JsonValueKind.Null, second.GetProperty("nextCursor").ValueKind);
+        Assert.Throws<ArgumentException>(() => Query(store, ("limit", "0")));
+    }
+
+    [Fact]
     public void SortsAndPaginatesByColumnWithCountsAndFacets()
     {
         var store = new AuditStore(Options);

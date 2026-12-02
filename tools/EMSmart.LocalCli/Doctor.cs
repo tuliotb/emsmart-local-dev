@@ -15,6 +15,7 @@ internal static class Doctor
     [
         ("aspire", new(@"AspirePrototype\.AppHost|aspire-prototype", RegexOptions.IgnoreCase)),
         ("api", new(@"WebApi\.(?:dll|exe)|src[/\\]WebApi", RegexOptions.IgnoreCase)),
+        ("audit-inbox", new(@"[/\\]AuditInbox(?:\.dll|\.exe)?(?:[""\s]|$)", RegexOptions.IgnoreCase)),
         ("worker", new(@"WorkerApp\.(?:dll|exe)|src[/\\]WorkerApp", RegexOptions.IgnoreCase)),
         ("frontend", new(@"@angular[/\\]cli[/\\]bin[/\\]ng\.js|\bng serve", RegexOptions.IgnoreCase))
     ];

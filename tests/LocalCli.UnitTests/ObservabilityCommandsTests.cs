@@ -1,0 +1,160 @@
+using System.Text.Json;
+using EMSmart.LocalCli;
+
+namespace LocalCli.UnitTests;
+
+public class ObservabilityCommandsTests
+{
+    [Theory]
+    [InlineData("30s", 30)]
+    [InlineData("5m", 300)]
+    [InlineData("2h", 7200)]
+    [InlineData("1d", 86400)]
+    public void ParsesDurations(string value, int seconds)
+    {
+        Assert.Equal(TimeSpan.FromSeconds(seconds), ObservabilityCommands.ParseDuration(value));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("5")]
+    [InlineData("5minutes")]
+    [InlineData("5m30s")]
+    [InlineData("0m")]
+    [InlineData("-5m")]
+    [InlineData("2147483647d")]
+    public void RejectsInvalidDurations(string value)
+    {
+        Assert.Contains("--since", Assert.Throws<CliException>(() => ObservabilityCommands.ParseDuration(value)).Message);
+    }
+
+    [Fact]
+    public void BuildsLogQlWithQuotedLabelsAndFilters()
+    {
+        Assert.Equal("""{service_name="api"}""", ObservabilityCommands.BuildLogQuery("api", null, null));
+        Assert.Equal("""{service_name=~".+"}""", ObservabilityCommands.BuildLogQuery("all", null, null));
+        Assert.Equal("""{service_name="a\\b\"c"} |= "line\nC:\\logs \"case\"" |~ "(?i)\\b(ERR|Error|FTL|Fatal|Critical)\\b" """.TrimEnd(),
+            ObservabilityCommands.BuildLogQuery("a\\b\"c", "line\nC:\\logs \"case\"", "ERROR"));
+        Assert.Throws<CliException>(() => ObservabilityCommands.BuildLogQuery("api", null, "nonexistent"));
+    }
+
+    [Fact]
+    public void FlattensStreamsWithChronologicalTimestampsAndMultilineMessages()
+    {
+        using var payload = JsonDocument.Parse("""
+            {"status":"success","data":{"result":[
+              {"stream":{"service_name":"api"},"values":[
+                ["1700000001000000009","Exception\n   at Example.Method()"],["1700000000000000001","oldest"]]},
+              {"stream":{"service_name":"worker"},"values":[
+                ["bad","ignored"],["1700000001000000002","worker started"]]}
+            ]}}
+            """);
+        var entries = ObservabilityCommands.ReadLogs(payload.RootElement, 2);
+        Assert.Equal(new[]
+        {
+            new ObservabilityCommands.LogEntry("2023-11-14T22:13:21.000000002Z", "worker", "worker started"),
+            new ObservabilityCommands.LogEntry("2023-11-14T22:13:21.000000009Z", "api", "Exception\n   at Example.Method()")
+        }, entries);
+    }
+
+    [Fact]
+    public void TruncatesLongLogsAtAUnicodeCharacterBoundary()
+    {
+        var message = new string('a', 8191) + "🌎" + new string('b', 100);
+        var payload = JsonSerializer.SerializeToElement(new
+        {
+            data = new { result = new[] { new { stream = new { service_name = "api" }, values = new[] { new[] { "1", message } } } } }
+        });
+        var entry = Assert.Single(ObservabilityCommands.ReadLogs(payload, 50));
+        Assert.Equal(new string('a', 8191) + "…", entry.Message);
+    }
+
+    [Theory]
+    [InlineData("api")]
+    [InlineData("WeBApi")]
+    public void FiltersTempoSearchByServiceSubstringAndDuration(string service)
+    {
+        using var payload = JsonDocument.Parse("""
+            {"traces":[
+              {"traceID":"ab","rootServiceName":"EMSmartApi.WebApi:Development",
+               "rootTraceName":"GET /encounters","startTimeUnixNano":"300","durationMs":79,"spanSet":{"matched":5}},
+              {"traceID":"ac","serviceName":"EMSmartApi.WebApi","startTimeUnixNano":"200","durationMs":90,"spanCount":6},
+              {"traceID":"ad","rootServiceName":"EMSmartApi.WebApi","startTimeUnixNano":"400","durationMs":10},
+              {"traceID":"ae","rootServiceName":"WorkerApp","startTimeUnixNano":"500","durationMs":100}
+            ]}
+            """);
+        var traces = ObservabilityCommands.ReadTraceSearch(payload.RootElement, service, 50, 10);
+        Assert.Collection(traces,
+            trace => Assert.Equal(new ObservabilityCommands.TraceSummary("ab", "EMSmartApi.WebApi:Development",
+                "GET /encounters", "300", 79, 5), trace),
+            trace =>
+            {
+                Assert.Equal("ac", trace.TraceId);
+                Assert.Equal(6, trace.SpanCount);
+            });
+        Assert.Equal("ab", Assert.Single(ObservabilityCommands.ReadTraceSearch(payload.RootElement, service, 50, 1)).TraceId);
+    }
+
+    [Theory]
+    [InlineData("batches", false)]
+    [InlineData("resourceSpans", true)]
+    public void ReadsSpansAcrossBatchesWithHttpDbAndExceptionAttributes(string resourceSpans, bool wrapped)
+    {
+        var payload = """
+            {"RESOURCES":[
+              {"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"worker"}}]},
+               "scopeSpans":[{"spans":[{
+                 "spanId":"db","parentSpanId":"request","name":"SELECT","kind":"SPAN_KIND_CLIENT",
+                 "startTimeUnixNano":"2500000","endTimeUnixNano":"5000000","status":{"code":"STATUS_CODE_ERROR"},
+                 "attributes":[{"key":"db.statement","value":{"stringValue":"SELECT 1"}},
+                               {"key":"otel.status_code","value":{"stringValue":"ERROR"}}],
+                 "events":[{"name":"exception","attributes":[{"key":"exception.message","value":{"stringValue":"connection failed"}}]}]
+               }]}]},
+              {"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"EMSmartApi.WebApi"}}]},
+               "scopeSpans":[{"spans":[{
+                 "spanId":"request","name":"GET /encounters/{id}","kind":"SPAN_KIND_SERVER",
+                 "startTimeUnixNano":"1000000","endTimeUnixNano":"11000000","status":{"code":2},
+                 "attributes":[{"key":"http.method","value":{"stringValue":"GET"}},
+                               {"key":"http.route","value":{"stringValue":"/encounters/{id}"}},
+                               {"key":"http.status_code","value":{"intValue":"500"}}]
+               }]}]}
+            ]}
+            """.Replace("RESOURCES", resourceSpans);
+        using var document = JsonDocument.Parse(wrapped ? "{\"trace\":" + payload + "}" : payload);
+        var spans = ObservabilityCommands.ReadTraceSpans(document.RootElement);
+        Assert.Collection(spans,
+            request =>
+            {
+                Assert.Equal("request", request.SpanId);
+                Assert.Empty(request.ParentSpanId);
+                Assert.Equal("EMSmartApi.WebApi", request.Service);
+                Assert.Equal("SPAN_KIND_SERVER", request.Kind);
+                Assert.Equal(10, request.DurationMs);
+                Assert.Equal("STATUS_CODE_ERROR", request.StatusCode);
+                Assert.Equal("GET", request.Attributes["http.method"]);
+                Assert.Equal("/encounters/{id}", request.Attributes["http.route"]);
+                Assert.Equal(500L, request.Attributes["http.status_code"]);
+            },
+            database =>
+            {
+                Assert.Equal("request", database.ParentSpanId);
+                Assert.Equal("worker", database.Service);
+                Assert.Equal(2.5, database.DurationMs);
+                Assert.Equal("STATUS_CODE_ERROR", database.StatusCode);
+                Assert.Equal("SELECT 1", database.Attributes["db.statement"]);
+                Assert.Equal("ERROR", database.Attributes["otel.status_code"]);
+                Assert.Equal("connection failed", database.Attributes["exception.message"]);
+            });
+    }
+
+    [Fact]
+    public void AuditEncodesAllFilters()
+    {
+        var options = CliOptions.Parse(["audit", "--entity", "Encounter", "--id", "1/2", "--action", "Edit",
+            "--field", "A+B", "--search", "new & old?", "--limit", "7", "--json"]);
+        Assert.Equal("/api/events?entity=Encounter&entityId=1%2F2&action=Edit&field=A%2BB&search=new%20%26%20old%3F&limit=7",
+            ObservabilityCommands.AuditPath(options));
+        Assert.Equal("/api/events?limit=50", ObservabilityCommands.AuditPath(CliOptions.Parse(["audit"])));
+        Assert.Equal("/api/status", ObservabilityCommands.AuditPath(CliOptions.Parse(["audit", "--status"])));
+    }
+}
