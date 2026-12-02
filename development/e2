@@ -1,0 +1,12 @@
+#!/usr/bin/env sh
+set -eu
+
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+tool="$here/../tools/EMSmart.LocalCli"
+dll="$tool/bin/Debug/net8.0/e2.dll"
+
+if [ ! -f "$dll" ] || [ -n "$(find "$tool" \( -name bin -o -name obj \) -prune -o -type f \( -name '*.cs' -o -name '*.csproj' \) -newer "$dll" -print)" ]; then
+    (cd "$tool" && dotnet build -v:q --nologo >&2)
+fi
+
+exec dotnet "$dll" "$@"

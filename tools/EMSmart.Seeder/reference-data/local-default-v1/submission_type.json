@@ -1,0 +1,9 @@
+[
+  {"id": 1, "name": "RR MEDICARE ANSI Electronic", "output_format": "EDI_837P", "settings": {}, "is_enabled": true},
+  {"id": 2, "name": "TN MEDICAID ANSI Electronic", "output_format": "EDI_837P", "settings": {}, "is_enabled": true},
+  {"id": 3, "name": "TN BCBS ANSI Electronic", "output_format": "EDI_837P", "settings": {}, "is_enabled": true},
+  {"id": 37, "name": "TX Medicare ANSI Electronic", "output_format": "EDI_837P", "settings": {}, "is_enabled": true},
+  {"id": 57, "name": "Waystar MCR", "output_format": "EDI_837P", "settings": {}, "is_enabled": true},
+  {"id": 58, "name": "Waystar MCD", "output_format": "EDI_837P", "settings": {}, "is_enabled": true},
+  {"id": 67, "name": "Patient Invoice", "output_format": "Patient_Invoice", "settings": {"set_due_date_billing_date_plus": 30}, "is_enabled": true}
+]

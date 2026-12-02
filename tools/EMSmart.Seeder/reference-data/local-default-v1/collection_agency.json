@@ -1,0 +1,5 @@
+[
+  {"id": 1, "name": "American Accounts and Advisors (AAA)", "is_enabled": true},
+  {"id": 2, "name": "Accounts Advocate", "is_enabled": true},
+  {"id": 3, "name": "ACSI", "is_enabled": true}
+]

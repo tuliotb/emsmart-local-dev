@@ -1,0 +1,5 @@
+{
+  "backend": "../EMSmart2.0",
+  "frontend": "../EMSmart2.0-Client-Application",
+  "database": "emsmart-local"
+}

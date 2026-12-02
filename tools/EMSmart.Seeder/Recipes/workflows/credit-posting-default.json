@@ -1,0 +1,11 @@
+{
+  "name": "credit-posting-default",
+  "description": "Creates local encounters with posted charges and partial credits for credit posting workflow development.",
+  "scenario": "credit-posting",
+  "mode": "upsert",
+  "fakerSeed": 34567,
+  "tenant": "EMS|MC",
+  "parameters": {
+    "encounterCount": 3
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "name": "payor-state-default",
+  "description": "Creates Medicare payor-state mismatch data for local billing rule testing.",
+  "scenario": "payor-state",
+  "mode": "upsert",
+  "fakerSeed": 23456,
+  "tenant": "EMS|MC",
+  "parameters": {
+    "encounterCount": 1
+  }
+}

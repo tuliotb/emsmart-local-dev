@@ -1,0 +1,5 @@
+[
+  {"id": 1, "code": "M1", "description": "Medical necessity documentation missing.", "is_enabled": true},
+  {"id": 2, "code": "M10", "description": "Equipment purchases limited by medical necessity.", "is_enabled": true},
+  {"id": 3, "code": "N20", "description": "Service not payable with submitted information.", "is_enabled": true}
+]

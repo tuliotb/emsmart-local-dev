@@ -1,0 +1,10 @@
+[
+  {"id": 1, "name": "Medicare", "is_enabled": true, "integration_id": 1},
+  {"id": 2, "name": "Medicaid", "is_enabled": true, "integration_id": 2},
+  {"id": 3, "name": "Patient", "is_enabled": true, "integration_id": 3},
+  {"id": 4, "name": "Insurance", "is_enabled": true, "integration_id": 4},
+  {"id": 6, "name": "Medicare Advantage", "is_enabled": true, "integration_id": 6},
+  {"id": 7, "name": "Medicaid MCO", "is_enabled": true, "integration_id": 7},
+  {"id": 8, "name": "TPL", "is_enabled": true, "integration_id": 9},
+  {"id": 9, "name": "Other Govt. Payers", "is_enabled": true, "integration_id": 10}
+]

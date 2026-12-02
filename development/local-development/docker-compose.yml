@@ -1,0 +1,57 @@
+services:
+  db:
+    image: postgres:16.2-bookworm
+    environment:
+      POSTGRES_PASSWORD: root123
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  aws:
+    image: floci/floci:2.1.0
+    ports:
+      - "127.0.0.1:4566:4566"
+    environment:
+      FLOCI_BASE_URL: http://127.0.0.1:4566
+      FLOCI_STORAGE_MODE: persistent
+      FLOCI_STORAGE_PERSISTENT_PATH: /app/data
+    volumes:
+      - aws:/app/data
+  cache:
+    image: redis:latest
+    ports:
+      - '127.0.0.1:6379:6379'
+    command: redis-server --save 20 1 --loglevel warning
+    volumes:
+      - cache:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  otel:
+    image: grafana/otel-lgtm:0.19.1
+    ports:
+      - '127.0.0.1:3000:3000'
+      - '127.0.0.1:4317:4317'
+      - '127.0.0.1:4318:4318'
+      - '127.0.0.1:3100:3100'
+    volumes:
+      - otel:/data
+
+volumes:
+  db:
+    driver: local
+  cache:
+    driver: local
+  aws:
+    driver: local
+  otel:
+    driver: local

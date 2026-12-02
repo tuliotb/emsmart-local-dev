@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>e2</AssemblyName>
+    <RootNamespace>EMSmart.LocalCli</RootNamespace>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>e2</ToolCommandName>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="LocalCli.UnitTests" />
+  </ItemGroup>
+</Project>

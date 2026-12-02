@@ -1,0 +1,6 @@
+[
+  {"id": 1, "name": "ALS", "is_enabled": true, "is_applied_to_all_providers": false},
+  {"id": 2, "name": "BLS", "is_enabled": true, "is_applied_to_all_providers": false},
+  {"id": 3, "name": "WHEELCHAIR", "is_enabled": true, "is_applied_to_all_providers": false},
+  {"id": 4, "name": "SCT", "is_enabled": true, "is_applied_to_all_providers": false}
+]

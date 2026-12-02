@@ -1,0 +1,43 @@
+# EMSmart local development
+
+This repo contains standalone local dev tooling for EMSmart2.0 (E2). Run commands from the tooling root. Select an E2 checkout with `--backend <path>` or set `backend` in `dev.local.json`. Paths in that file are relative to the tooling root.
+
+## Safety
+
+- Pass the user-authorized `--db <name>` explicitly to commands that use a database.
+- Leave `emsmart-local`, other database targets, and shared Docker volumes alone without explicit approval. Ask before adopting a populated database.
+- Run `e2 down` after testing. Keep `dev.local.json` out of Git.
+
+## Fast path
+
+Use `./development/e2` on macOS/Linux and `.\development\e2.cmd` in PowerShell or CMD. Replace `<db>` and `<Name>` before running commands.
+
+| Command | Use |
+| --- | --- |
+| `e2 doctor --db <db> --json` | Check containers, database migrations, running processes, and Seeder freshness. |
+| `e2 db-init --db <db> --json` | Initialize the database and provision local Floci resources. |
+| `e2 seed-schema [--entity <Name>] --json` | Inspect fields, relations, and enum values before writing a fixture. |
+| `e2 seed --db <db> --spec-file fixture.json --json` | Seed a fixture. Check `persisted`, IDs, and URLs in the report. |
+| `e2 build api\|worker\|br\|seeder\|all` | Build the selected target. Add `--with-migrations` when editing migrations. |
+| `e2 up --only api --db <db> --detach --json` | Start the loopback API and wait for readiness. |
+| `e2 down --json` | Stop the detached stack and free its ports. |
+
+Call `http://127.0.0.1:5001/v1/...` without a bearer token. Check readiness at `/_health/ready`. Common routes are `/v1/encounters/{id}/info`, `/v1/encounters/{id}/billing`, `/v1/encounters/{id}/financial`, `/v1/encounters/charge-transactions?encounterId={id}`, `/v1/encounter-note?EncounterId={id}`, `/v1/providers/{id}`, `/v1/payors/{id}`, and `/v1/payor-types/{id}`.
+
+## Layout and verification
+
+- `development/e2` and `development/e2.cmd` launch `tools/EMSmart.LocalCli`.
+- `tools/EMSmart.Seeder` contains fixture generation, recipes, and curated reference data.
+- `development/local-development` contains the shared Compose stack and Floci fixtures.
+- `development/aspire-prototype/AppHost` launches E2 and the Audit Inbox.
+
+Run these checks with .NET 8 and .NET 10. The Seeder export tests also need Python 3. Use an approved database scope before running Docker-backed tests.
+
+```sh
+dotnet test tests/LocalCli.UnitTests/LocalCli.UnitTests.csproj
+dotnet test tests/Seeder.IntegrationTests/Seeder.IntegrationTests.csproj -p:EmsmartBackendRoot=<absolute-backend-path> -p:SkipMigrations=true
+dotnet test development/audit-inbox.tests/AuditInbox.Tests.csproj
+dotnet build development/aspire-prototype/AppHost/AspirePrototype.AppHost.csproj
+```
+
+Load [local-development](.agents/skills/local-development/SKILL.md) for fixture and smoke test steps. See the [Aspire guide](development/aspire-prototype/README.md) for dashboard and worker controls.

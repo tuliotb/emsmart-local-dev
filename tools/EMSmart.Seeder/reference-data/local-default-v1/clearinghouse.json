@@ -1,0 +1,6 @@
+[
+  {"id": 7, "name": "NC Medicare", "is_enabled": true},
+  {"id": 8, "name": "Waystar", "is_enabled": true},
+  {"id": 101, "name": "Inovalon", "is_enabled": true},
+  {"id": 167, "name": "NC Medicaid", "is_enabled": true}
+]

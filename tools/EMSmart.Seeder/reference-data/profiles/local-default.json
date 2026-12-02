@@ -1,0 +1,199 @@
+{
+  "name": "local-default",
+  "version": "stage-current-curated-v2",
+  "description": "Curated local seeder defaults derived from stage-current reference exports. Keeps realistic lookup coverage while excluding obvious test/junk rows and avoiding full stage clone volume.",
+  "sourceDirectory": "local-default-v1",
+  "excludeNamePatterns": [
+    "test",
+    "zzz",
+    "do not use",
+    "invalid",
+    "disabled",
+    "obsolete"
+  ],
+  "tables": {
+    "charge_type": {
+      "sourceIds": [
+        1,
+        2,
+        4,
+        5
+      ]
+    },
+    "charge_category": {
+      "includeAll": true
+    },
+    "payor_type": {
+      "sourceIds": [
+        1,
+        10,
+        11,
+        12,
+        18,
+        19,
+        22,
+        23
+      ]
+    },
+    "payor_financial_class": {
+      "includeAll": true
+    },
+    "payor_parent_organization": {
+      "includeAll": true
+    },
+    "clearinghouse": {
+      "includeAll": true
+    },
+    "level_of_service": {
+      "includeAll": true,
+      "preferredNames": [
+        "ALS",
+        "BLS",
+        "SCT",
+        "WHEELCHAIR"
+      ]
+    },
+    "taxonomy": {
+      "includeAll": true
+    },
+    "vehicle_type": {
+      "includeAll": true
+    },
+    "processing_center": {
+      "includeAll": true
+    },
+    "epcr_vendor": {
+      "includeAll": true
+    },
+    "hcpcs_code": {
+      "includeAll": true
+    },
+    "diagnosis": {
+      "maxRows": 100,
+      "activeOnly": true,
+      "preferredCodes": [
+        "R07.9",
+        "I10",
+        "E11.9",
+        "J18.9",
+        "M54.50",
+        "I21.09",
+        "I21.11",
+        "I25.10",
+        "I48.91",
+        "I50.9",
+        "S06.9",
+        "S72.9",
+        "S42.9",
+        "S82.9",
+        "S52.9",
+        "S02.9",
+        "S22.9",
+        "R50.9",
+        "J06.9",
+        "R56.00",
+        "K52.9",
+        "J21.9",
+        "J44.1",
+        "J45.901",
+        "J96.00",
+        "R06.00",
+        "I63.9",
+        "G40.909",
+        "R55",
+        "G45.9",
+        "R40.20"
+      ]
+    },
+    "collection_agency": {
+      "maxRows": 20
+    },
+    "remark_code": {
+      "maxRows": 50
+    },
+    "submission_type": {
+      "maxRows": 30,
+      "preferredNames": [
+        "RR MEDICARE ANSI Electronic",
+        "TN MEDICAID ANSI Electronic",
+        "TN BCBS ANSI Electronic",
+        "TX Medicare ANSI Electronic",
+        "TX Medicaid ANSI Electronic",
+        "WaystarCom",
+        "Waystar MCR",
+        "Waystar MCD",
+        "Patient Invoice"
+      ]
+    },
+    "step": {
+      "maxRows": 60,
+      "preferredNames": [
+        "No Bill Sent",
+        "Sent 1st Invoice",
+        "Sent 2nd Invoice",
+        "Sent to Insurance",
+        "Sent to Medicare",
+        "Sent to Medicaid",
+        "Claim Submitted",
+        "Ready to Bill"
+      ]
+    },
+    "charge": {
+      "maxRows": 20,
+      "preferredNames": [
+        "BLS Mileage",
+        "BLS Disposable Supplies",
+        "ALS Emergency Transport",
+        "BLS Emergency Transport",
+        "Wheelchair Mileage"
+      ]
+    },
+    "track": {
+      "maxRows": 12,
+      "preferredNames": [
+        "Automatic Crossover",
+        "NC Medicaid Electronic",
+        "NC Medicare Electronic",
+        "Insurance Electronic",
+        "Patient Invoice",
+        "Write Off to Bad Debt"
+      ]
+    },
+    "payor": {
+      "maxRows": 15,
+      "preferredNames": [
+        "BILL PATIENT",
+        "NC MEDICARE",
+        "RR MEDICARE",
+        "TX MEDICARE",
+        "AL MEDICARE",
+        "NC MEDICAID",
+        "TX MEDICAID",
+        "AL MEDICAID",
+        "NC BCBS",
+        "AETNA",
+        "UNITED HEALTHCARE - 2",
+        "CIGNA - 1",
+        "TRICARE FOR LIFE (MCR PRIMARY)",
+        "VA MEDICARE",
+        "HUMANA"
+      ]
+    },
+    "track_step_configuration": {
+      "maxRows": 20,
+      "referencedOnly": true
+    },
+    "payor_clearinghouse": {
+      "maxRows": 80,
+      "referencedOnly": true
+    },
+    "charge_payor_setting": {
+      "maxRows": 80,
+      "referencedOnly": true
+    },
+    "payor_modifier_override": {
+      "skip": true,
+      "skipReason": "location_type is not included in the current stage-current reference export, so location_type_id cannot be safely remapped."
+    }
+  }
+}

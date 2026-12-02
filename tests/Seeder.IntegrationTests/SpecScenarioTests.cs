@@ -1,0 +1,120 @@
+using EMSmart.Seeder.Infrastructure;
+using EMSmart.Seeder.Specs;
+using EMSmartApi.Domain.Entities;
+using EMSmartApi.Infrastructure.Persistence;
+using EMSmartApi.Infrastructure.Persistence.Interceptors;
+using EMSmartApi.Infrastructure.Persistence.SeedDataV2.Core;
+using EMSmartCommon.Enums;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata;
+
+namespace EMSmart.Seeder.IntegrationTests;
+
+public sealed class SpecScenarioTests
+{
+    [Fact]
+    public async Task NamedPayorUsesCanonicalAliasTypeAndState()
+    {
+        await using var db = CreateContext();
+        var scenario = await CreateScenarioAsync(db);
+        var fixture = new PayorSpec("Example Plan", "selfpay", "fl");
+        var payor = await scenario.EnsurePayorAsync(fixture, CancellationToken.None);
+        var reused = await scenario.EnsurePayorAsync(fixture with { Name = "eXample PLAN" }, CancellationToken.None);
+
+        Assert.Equal("Example Plan", payor.InternalName);
+        Assert.Equal("Example Plan", payor.ExternalName);
+        Assert.Equal(UsStateCode.FL, payor.PrimaryState);
+        Assert.Equal("Self-Pay", (await db.PayorTypes.FindAsync(payor.PayorTypeId))?.Name);
+        Assert.True(payor.IsSelfPay);
+        Assert.Same(payor, reused);
+    }
+
+    [Fact]
+    public async Task AliasCreatesAStateScopedPayorWithoutChangingTheReference()
+    {
+        await using var db = CreateContext();
+        var scenario = await CreateScenarioAsync(db);
+        var reference = await scenario.EnsurePayorAsync(new PayorSpec("NC Plan", "Commercial", "NC"), CancellationToken.None);
+        var fixture = new PayorSpec(Alias: "Commercial", State: "FL");
+        var payor = await scenario.EnsurePayorAsync(fixture, CancellationToken.None);
+
+        Assert.Equal("FL COMMERCIAL", payor.InternalName);
+        Assert.Equal(UsStateCode.FL, payor.PrimaryState);
+        Assert.Equal(UsStateCode.NC, reference.PrimaryState);
+        Assert.Equal(reference.PayorTypeId, payor.PayorTypeId);
+        Assert.Same(payor, await scenario.EnsurePayorAsync(fixture, CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData(null, 2.5, 2.5, 25000, 62500)]
+    [InlineData(18.41, 2.5, 2.5, 1841, 4603)]
+    [InlineData(null, 2.505, 2.51, 25000, 62750)]
+    public async Task ChargeStoresUnitPriceQuantityAndRoundedBalance(double? price, double quantity, double storedQuantity,
+        int cents, int balance)
+    {
+        await using var db = CreateContext();
+        var scenario = await CreateScenarioAsync(db);
+        var provider = new Provider();
+        var encounter = new Encounter { Provider = provider, Status = EncounterStatus.Approved };
+        var hcpcs = new HcpcsCode { Code = "A0428" };
+        db.AddRange(encounter, new Charge { HcpcsCode = hcpcs }, new AccountingPeriod { Provider = provider, IsOpen = true });
+        await db.SaveChangesAsync();
+
+        await scenario.AddChargeAsync(encounter, provider, new ChargeSpec
+        {
+            Hcpcs = "a0428", Quantity = (decimal)quantity, UnitPrice = (decimal?)price
+        }, 1, CancellationToken.None);
+
+        var transaction = Assert.Single(db.EncounterTransactions);
+        Assert.Equal(balance, transaction.BalanceAmount);
+        Assert.Equal(EncounterTransactionType.Charge, transaction.Type);
+        var attribute = Assert.Single(db.GetDbSet<EncounterTransactionChargeAttribute>());
+        Assert.Equal((decimal)storedQuantity, attribute.Quantity);
+        Assert.Equal(cents, attribute.UnitPrice);
+    }
+
+    private static async Task<SpecScenario> CreateScenarioAsync(ApplicationDbContext db)
+    {
+        var context = new BuilderContext(db, seed: 12345);
+        var financialClass = new PayorFinancialClass { Name = "Fixture" };
+        db.PayorFinancialClasses.Add(financialClass);
+        await db.SaveChangesAsync();
+        context.Register(financialClass);
+        return new SpecScenario(context, new SeedSpec { Key = "test" });
+    }
+
+    private static ApplicationDbContext CreateContext()
+    {
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString(), settings => settings.EnableNullChecks(false)).Options;
+        return new FixtureContext(options, new AuditableEntitySaveChangesInterceptor(new SeederIdentityService(), new SeederDateTimeService()));
+    }
+
+    private sealed class FixtureContext(DbContextOptions<ApplicationDbContext> options, AuditableEntitySaveChangesInterceptor interceptor)
+        : ApplicationDbContext(options, interceptor, new SeederDbConnectionProvider(""))
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+            modelBuilder.Entity<Patient>().Ignore(patient => patient.PossibleMatchPatientIds);
+            foreach (var property in modelBuilder.Entity<Payor>().Metadata.GetProperties().Where(property => property.GetDefaultValueSql() is not null))
+            {
+                property.ValueGenerated = ValueGenerated.OnAdd;
+            }
+            var types = new HashSet<Type>
+            {
+                typeof(Payor), typeof(PayorType), typeof(PayorFinancialClass), typeof(Charge), typeof(HcpcsCode),
+                typeof(AccountingPeriod), typeof(Provider), typeof(Encounter), typeof(EncounterTransaction),
+                typeof(EncounterTransactionChargeAttribute), typeof(Patient), typeof(PatientLock), typeof(EncounterFile),
+                typeof(EncounterTag), typeof(Location), typeof(LocationType), typeof(Track), typeof(Step), typeof(CancelEncounterReason)
+            };
+            foreach (var type in modelBuilder.Model.GetEntityTypes().Select(entity => entity.ClrType).ToArray())
+            {
+                if (!types.Contains(type))
+                {
+                    modelBuilder.Ignore(type);
+                }
+            }
+        }
+    }
+}

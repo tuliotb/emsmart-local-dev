@@ -1,0 +1,12 @@
+bin/
+obj/
+artifacts/
+*.user
+.vs/
+.idea/
+.DS_Store
+dev.local.json
+*.db
+*.sqlite*
+__pycache__/
+tools/EMSmart.Seeder/reference-data/stage-current/

@@ -1,0 +1,322 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using EMSmart.Seeder.Model;
+using EMSmartApi.Domain.Entities;
+using EMSmartCommon.Enums;
+
+namespace EMSmart.Seeder.Specs;
+
+public static class SpecValidator
+{
+    internal const string IdentityPrefix = "SEED-SPEC-";
+    internal const string IdentitySeparator = ":";
+    internal const string PinTagPrefix = "seed-note-pin-";
+    internal const string BadDebtBalanceProperty = "BadDebtBalance";
+    internal const string BadDebtBalanceTag = "seed-bad-debt-balance";
+    internal const decimal DefaultChargeUnitPrice = 250.00m;
+    private static readonly Dictionary<string, string> _payorTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Medicare"] = "Medicare",
+        ["Medicaid"] = "Medicaid",
+        ["SelfPay"] = "Self-Pay",
+        ["Commercial"] = "Commercial"
+    };
+    private static readonly HashSet<string> EncounterIdentityProperties =
+        new([nameof(Encounter.Id), nameof(Encounter.LegacyAccountId), nameof(Encounter.LegacySystem)], StringComparer.OrdinalIgnoreCase);
+    private static readonly JsonSerializerOptions Options = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+    };
+
+    public static SeedSpec Parse(string json, ModelGraphEngine? engine = null)
+    {
+        SeedSpec spec;
+        try
+        {
+            spec = JsonSerializer.Deserialize<SeedSpec>(json, Options)
+                ?? throw Error("spec", "Expected a JSON object.");
+        }
+        catch (JsonException ex)
+        {
+            throw Error(ex.Path ?? "spec", ex.Message);
+        }
+
+        ValidateKey(spec.Key, "key");
+        ValidateProvider(spec.Provider, "provider");
+        ValidatePayor(spec.Payor, "payor");
+        ValidatePatient(spec.Patient, "patient");
+        if (spec.Encounters is null || spec.Entities is null)
+        {
+            throw Error("encounters/entities", "Expected arrays.");
+        }
+        if (spec.Encounters.Count == 0 && spec.Entities.Count == 0)
+        {
+            throw Error("encounters/entities", "Supply at least one encounter or generic entity.");
+        }
+        if (IdentityPrefix.Length + spec.Key.Length > 32)
+        {
+            throw Error("key", $"Maximum length is {32 - IdentityPrefix.Length}.");
+        }
+
+        var reserved = new HashSet<string>(["provider", "patient", "payor", "encounter"], StringComparer.OrdinalIgnoreCase);
+        var links = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (spec.Encounters.Count > 0 || spec.Provider is not null)
+        {
+            links.Add("provider");
+        }
+        if (spec.Encounters.Count > 0 || spec.Patient is not null)
+        {
+            links.Add("patient");
+        }
+        if (spec.Encounters.Count > 0 || spec.Payor is not null)
+        {
+            links.Add("payor");
+        }
+        if (spec.Encounters.Count == 1)
+        {
+            links.Add("encounter");
+        }
+        for (var i = 0; i < spec.Encounters.Count; i++)
+        {
+            var path = $"encounters[{i}]";
+            var encounter = spec.Encounters[i] ?? throw Error(path, "Expected an encounter object.");
+            var key = GetEncounterKey(encounter, i);
+            ValidateKey(key, $"{path}.key");
+            if (reserved.Contains(key) || !links.Add(key))
+            {
+                throw Error($"{path}.key", $"The key '{key}' is already in use or reserved.");
+            }
+            if (Identity(spec.Key, encounter, i).Length > 32)
+            {
+                throw Error($"{path}.key", "The full seed identity exceeds 32 characters. Shorten the spec or encounter key.");
+            }
+            ValidateEnum<EncounterStatus>(encounter.Status, $"{path}.status");
+            ValidateProvider(encounter.Provider, $"{path}.provider");
+            ValidatePayor(encounter.Payor, $"{path}.payor");
+            ValidatePatient(encounter.Patient, $"{path}.patient");
+            if (encounter.Mileage < 0)
+            {
+                throw Error($"{path}.mileage", "Mileage must be nonnegative.");
+            }
+            if (encounter.Notes is null || encounter.Diagnoses is null || encounter.Charges is null || encounter.Tags is null)
+            {
+                throw Error(path, "Notes, diagnoses, charges and tags must be arrays.");
+            }
+            if (encounter.Notes.Any(note => string.IsNullOrWhiteSpace(note?.Body)))
+            {
+                throw Error($"{path}.notes", "Each note needs a nonempty body.");
+            }
+            if (encounter.Diagnoses.Any(string.IsNullOrWhiteSpace))
+            {
+                throw Error($"{path}.diagnoses", "Each diagnosis needs a code or description.");
+            }
+            if (encounter.Charges.Any(charge => charge is null || string.IsNullOrWhiteSpace(charge.Hcpcs) ||
+                    charge.Hcpcs.Length > 5 || charge.Quantity is <= 0 or > int.MaxValue ||
+                    charge.UnitPrice is < 0 or > 21474836.47m ||
+                    ChargeQuantity(charge) <= 0 ||
+                    (charge.UnitPrice ?? DefaultChargeUnitPrice) * ChargeQuantity(charge) > 21474836.47m ||
+                    (charge.UnitPrice is decimal price && decimal.Round(price, 2) != price)))
+            {
+                throw Error($"{path}.charges", "Each charge needs an HCPCS code of up to five characters, positive quantity, and a nonnegative price in dollars and cents.");
+            }
+            if (encounter.Tags.Any(tag => string.IsNullOrWhiteSpace(tag) || tag.Length > 128 ||
+                    tag.StartsWith(PinTagPrefix, StringComparison.OrdinalIgnoreCase) ||
+                    tag.Equals(BadDebtBalanceTag, StringComparison.OrdinalIgnoreCase)))
+            {
+                throw Error($"{path}.tags", "Each tag needs a name of up to 128 characters. The seed-note-pin- prefix and seed-bad-debt-balance tag are reserved.");
+            }
+            if (encounter.Properties is { } properties)
+            {
+                foreach (var property in properties.Keys.Where(EncounterIdentityProperties.Contains))
+                {
+                    throw Error($"{path}.properties.{property}", "The Seeder owns this identity property.");
+                }
+                _ = ReadBadDebtBalance(encounter, path);
+                engine?.ValidateOverrides(engine.ResolveEntityType(nameof(Encounter)), MappedProperties(encounter));
+            }
+        }
+
+        for (var i = 0; i < spec.Entities.Count; i++)
+        {
+            var path = $"entities[{i}]";
+            var entity = spec.Entities[i] ?? throw Error(path, "Expected an entity object.");
+            if (string.IsNullOrWhiteSpace(entity.Type))
+            {
+                throw Error($"{path}.type", "A mapped entity type is required.");
+            }
+
+            var entityLinks = ReadLinks(entity, path).ToArray();
+            foreach (var (_, reference) in entityLinks)
+            {
+                if (!links.Contains(reference))
+                {
+                    throw Error($"{path}.linkTo", $"Unknown link '{reference}'. Use an encounter key or an earlier entity key.");
+                }
+            }
+
+            if (entity.Key is not null)
+            {
+                ValidateKey(entity.Key, $"{path}.key");
+                if (reserved.Contains(entity.Key) || !links.Add(entity.Key))
+                {
+                    throw Error($"{path}.key", $"The key '{entity.Key}' is already in use or reserved.");
+                }
+            }
+
+            engine?.ValidateEntitySpec(entity.Type, entity.Values, entityLinks.Select(link => link.ForeignKey).OfType<string>());
+        }
+
+        return spec;
+    }
+
+    internal static string GetEncounterKey(EncounterSpec encounter, int index) =>
+        encounter.Key ?? (index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    internal static string Identity(string specKey, EncounterSpec encounter, int index) =>
+        IdentityPrefix + specKey + (index == 0 && encounter.Key is null ? "" : IdentitySeparator + GetEncounterKey(encounter, index));
+
+    internal static IEnumerable<(string? ForeignKey, string Reference)> ReadLinks(EntitySpec entity, string path)
+    {
+        if (entity.LinkTo.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
+        {
+            yield break;
+        }
+        if (entity.LinkTo.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(entity.LinkTo.GetString()))
+        {
+            yield return (null, entity.LinkTo.GetString()!);
+            yield break;
+        }
+        if (entity.LinkTo.ValueKind != JsonValueKind.Object)
+        {
+            throw Error($"{path}.linkTo", "Use a reference key or an object mapping foreign key names to reference keys.");
+        }
+        foreach (var member in entity.LinkTo.EnumerateObject())
+        {
+            if (member.Value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(member.Value.GetString()))
+            {
+                throw Error($"{path}.linkTo.{member.Name}", "A nonempty reference key is required.");
+            }
+            yield return (member.Name, member.Value.GetString()!);
+        }
+    }
+
+    internal static TEnum? ParseEnum<TEnum>(string? value) where TEnum : struct, Enum =>
+        value is null ? null : Enum.Parse<TEnum>(value.Replace(' ', '_'), ignoreCase: true);
+
+    internal static SeedValidationException Error(string property, string message, string? hint = null) =>
+        new("validate_spec", nameof(SeedSpec), property, message, hint, "invalid_spec");
+
+    private static void ValidateKey(string? key, string path)
+    {
+        if (string.IsNullOrEmpty(key) || key.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '-' and not '_'))
+        {
+            throw Error(path, "Use a nonempty key containing only ASCII letters, digits, hyphens and underscores.");
+        }
+    }
+
+    private static void ValidateProvider(ProviderSpec? provider, string path) =>
+        ValidateEnum<UsStateCode>(provider?.State, $"{path}.state");
+
+    // The charge attribute stores quantity at two decimal places.
+    internal static decimal ChargeQuantity(ChargeSpec charge) =>
+        decimal.Round(charge.Quantity ?? 1, 2, MidpointRounding.AwayFromZero);
+
+    internal static string PayorTypeName(string alias) => _payorTypes[alias];
+
+    private static void ValidatePayor(PayorSpec? payor, string path)
+    {
+        ValidateEnum<UsStateCode>(payor?.State, $"{path}.state");
+        if (payor?.Name is { } name && string.IsNullOrWhiteSpace(name))
+        {
+            throw Error($"{path}.name", "Use a nonempty payor name.");
+        }
+        if (payor?.Alias is { } alias && !_payorTypes.ContainsKey(alias))
+        {
+            throw Error($"{path}.alias", $"Unknown alias '{alias}'.", $"Valid aliases: {string.Join(", ", _payorTypes.Keys)}.");
+        }
+    }
+
+    internal static Dictionary<string, JsonElement>? MappedProperties(EncounterSpec encounter) =>
+        encounter.Properties?.Where(pair => !IsBadDebtBalanceProperty(pair.Key)).ToDictionary(pair => pair.Key, pair => pair.Value);
+
+    internal static string? ReadBadDebtBalance(EncounterSpec encounter, string path = "encounter")
+    {
+        var overrides = encounter.Properties?.Where(pair => IsBadDebtBalanceProperty(pair.Key)).ToArray() ?? [];
+        if (overrides.Length == 0)
+        {
+            return null;
+        }
+
+        var value = overrides[0].Value;
+        if (overrides.Length > 1 || value.ValueKind != JsonValueKind.Number || !value.TryGetDecimal(out var amount))
+        {
+            throw Error($"{path}.properties.{BadDebtBalanceProperty}", "Supply one numeric bad-debt balance in dollars.");
+        }
+
+        return amount.ToString(CultureInfo.InvariantCulture);
+    }
+
+    private static bool IsBadDebtBalanceProperty(string name) => name.Equals(BadDebtBalanceProperty, StringComparison.OrdinalIgnoreCase);
+
+    private static void ValidatePatient(PatientSpec? patient, string path)
+    {
+        ValidateEnum<UsStateCode>(patient?.State, $"{path}.state");
+        ValidateEnum<Gender>(patient?.Gender, $"{path}.gender");
+        if (patient?.Age is < 0 or > 130)
+        {
+            throw Error($"{path}.age", "Age must be between 0 and 130.");
+        }
+    }
+
+    private static void ValidateEnum<TEnum>(string? value, string path) where TEnum : struct, Enum
+    {
+        if (value is not null && !Enum.GetNames<TEnum>().Contains(value.Replace(' ', '_'), StringComparer.OrdinalIgnoreCase))
+        {
+            throw Error(path, $"Unknown {typeof(TEnum).Name} '{value}'.", $"Valid values: {string.Join(", ", Enum.GetNames<TEnum>())}.");
+        }
+    }
+
+    internal static object Schema() => new
+    {
+        key = "Required. ASCII letters, digits, hyphens and underscores. LegacyAccountId starts with SEED-SPEC-{key} and fits 32 characters.",
+        provider = new[] { "name", "state", "npi", "ein", "alias" },
+        payor = new[] { "name", "alias", "state" },
+        patient = new[] { "firstName", "lastName", "dateOfBirth", "age", "gender", "state", "ssn" },
+        encounters = new
+        {
+            fields = new[] { "key", "levelOfService", "status", "responseType", "track", "step", "dateOfService", "encounterNumber", "mileage", "chiefComplaint", "provider", "payor", "patient" },
+            notes = new[] { "body (required)", "category", "isPinned" },
+            diagnoses = "Array of ICD-10 codes or diagnosis descriptions.",
+            charges = new[] { "hcpcs (required)", "quantity", "unitPrice (dollars)" },
+            tags = "Array of tag names.",
+            properties = "Object of mapped Encounter scalar properties. BadDebtBalance stores optional fixture metadata in dollars for backends that support the encounter tag."
+        },
+        entities = new
+        {
+            fields = new[] { "type (required)", "key", "linkTo", "values" },
+            type = "EF CLR type or table name.",
+            key = "Optional reference name for later entries.",
+            linkTo = "A reference key or { foreignKeyProperty: referenceKey }. Use provider, payor, patient, encounter (one encounter), an encounter key (1-based position by default), or the key of an earlier entity.",
+            values = "Object of mapped scalar properties. Missing required values and relationships are filled from the EF model."
+        },
+        values = new
+        {
+            status = Enum.GetNames<EncounterStatus>(),
+            state = Enum.GetNames<UsStateCode>(),
+            gender = Enum.GetNames<Gender>(),
+            levelOfService = new[] { "ALS", "BLS" },
+            levelOfServiceLookup = "Other levels of service can be selected by their loaded reference name.",
+            payorAlias = _payorTypes.Keys
+        },
+        example = new
+        {
+            key = "smoke",
+            provider = new { name = "Fixture EMS", state = "FL" },
+            payor = new { name = "Fixture Insurance", alias = "Commercial", state = "FL" },
+            encounters = new[] { new { key = "approved", status = "Approved" } },
+            entities = new[] { new { type = "EncounterTag", linkTo = "approved", values = new { key = "smoke", value = "true" } } }
+        }
+    };
+}

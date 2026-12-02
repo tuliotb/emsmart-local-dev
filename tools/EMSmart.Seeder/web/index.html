@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="csrf-token" content="__CSRF_TOKEN__" />
+  <title>EMSmart Local Seeder</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <main>
+    <h1>EMSmart Local Seeder</h1>
+    <p class="hint">Localhost-only scenario launcher. The guarded Seeder runner applies migrations before seeding.</p>
+
+    <section>
+      <h2>Target database</h2>
+      <label for="connectionString">Connection string</label>
+      <div class="input-with-action">
+        <input id="connectionString" type="password" autocomplete="off" placeholder="Host=localhost;Port=5433;Database=emsmart-local;Username=postgres;Password=..." />
+        <button id="toggleConnectionString" class="secondary-button" type="button" aria-pressed="false">Show</button>
+      </div>
+      <p id="targetPreview" class="hint">Only safety-marked local databases are accepted.</p>
+    </section>
+
+    <section>
+      <h2>Scenario</h2>
+      <select id="scenario"></select>
+      <p id="scenarioDescription" class="hint"></p>
+      <div id="parameterFields" class="parameter-fields"></div>
+    </section>
+
+    <section>
+      <h2>Run settings</h2>
+      <div class="row">
+        <label>Mode
+          <select id="mode"></select>
+        </label>
+        <label>Faker seed <input id="fakerSeed" type="number" value="12345" /></label>
+        <label>Tenant <input id="tenant" value="EMS|MC" /></label>
+      </div>
+      <button id="runButton">Run migrations + seed</button>
+    </section>
+
+    <section>
+      <h2>Timing</h2>
+      <div class="timing-grid">
+        <div><span>Live elapsed</span><strong id="liveTimer">0.000 s</strong></div>
+        <div><span>EF Core migrations</span><strong id="migrationTimer">—</strong></div>
+        <div><span>Scenario seeding</span><strong id="scenarioTimer">—</strong></div>
+        <div><span>Total server time</span><strong id="totalTimer">—</strong></div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Result</h2>
+      <div id="result" class="result-status result-status--idle" role="status" aria-live="polite">
+        <strong id="resultHeading">Ready.</strong>
+        <span id="resultMessage">Choose a scenario and run it against a marked local database.</span>
+      </div>
+      <details id="resultDetails" hidden>
+        <summary>View technical details</summary>
+        <pre id="resultJson"></pre>
+      </details>
+    </section>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>
