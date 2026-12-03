@@ -12,7 +12,9 @@ internal static class ObservabilityCommands
     private const string AuditHint = "Start the stack with e2 up --only api --detach or e2 up.";
     private const long NanosecondsPerSecond = 1_000_000_000;
 
-    internal sealed record LogEntry(string Timestamp, string Service, string Message);
+    internal sealed record LogEntry(string Timestamp, string Service, string Message,
+        string? Level = null, string? Source = null, string? TraceId = null, string? Exception = null);
+    internal sealed record LogReadResult(LogEntry[] Entries, bool Truncated, int DuplicatesRemoved);
     internal sealed record TraceSummary(string TraceId, string RootServiceName, string RootTraceName,
         string StartTimeUnixNano, long DurationMs, long? SpanCount);
     internal sealed record TraceSpan(string SpanId, string ParentSpanId, string Service, string Name, string Kind,
@@ -42,14 +44,31 @@ internal static class ObservabilityCommands
         return TimeSpan.FromTicks((long)amount * secondsPerUnit * TimeSpan.TicksPerSecond);
     }
 
-    internal static string BuildLogQuery(string service, string? grep, string? level)
+    internal static string BuildLogQuery(string service, string? grep, string? level,
+        string? db = null, string? traceId = null, string? exclude = null)
     {
-        var query = service.Equals("all", StringComparison.OrdinalIgnoreCase)
-            ? """{service_name=~".+"}"""
-            : "{service_name=" + QuoteLogQl(service) + "}";
+        var labels = new List<string>
+        {
+            service.Equals("all", StringComparison.OrdinalIgnoreCase)
+                ? """service_name=~".+" """.TrimEnd()
+                : "service_name=" + QuoteLogQl(service)
+        };
+        if (!string.IsNullOrWhiteSpace(db))
+        {
+            labels.Add("db=" + QuoteLogQl(db));
+        }
+        var query = "{" + string.Join(", ", labels) + "}";
+        if (!string.IsNullOrWhiteSpace(traceId))
+        {
+            query += " |= " + QuoteLogQl(traceId);
+        }
         if (grep is not null)
         {
             query += " |= " + QuoteLogQl(grep);
+        }
+        if (exclude is not null)
+        {
+            query += " != " + QuoteLogQl(exclude);
         }
         if (level is not null)
         {
@@ -71,13 +90,16 @@ internal static class ObservabilityCommands
     private static string QuoteLogQl(string value) => "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"")
         .Replace("\r", "\\r").Replace("\n", "\\n").Replace("\t", "\\t") + "\"";
 
-    internal static LogEntry[] ReadLogs(JsonElement payload, int limit)
+    internal static LogEntry[] ReadLogs(JsonElement payload, int limit, bool raw = false) =>
+        ReadLogsWithMetadata(payload, limit, raw).Entries;
+
+    internal static LogReadResult ReadLogsWithMetadata(JsonElement payload, int limit, bool raw = false)
     {
         if (Text(payload, "status") == "error")
         {
             throw new CliException($"Loki query failed: {Text(payload, "error")}");
         }
-        var entries = new List<(long Timestamp, string Service, string Message)>();
+        var rawEntries = new List<(long Timestamp, string Service, string RawMessage)>();
         foreach (var stream in Items(payload, "data", "result"))
         {
             var service = Text(Property(stream, "stream"), "service_name");
@@ -87,12 +109,111 @@ internal static class ObservabilityCommands
                     long.TryParse(value[0].ToString(), CultureInfo.InvariantCulture, out var timestamp) && timestamp >= 0 &&
                     value[1].ValueKind == JsonValueKind.String)
                 {
-                    entries.Add((timestamp, service, Shorten(value[1].GetString()!, 8192)));
+                    rawEntries.Add((timestamp, service, value[1].GetString()!));
                 }
             }
         }
-        return entries.OrderByDescending(entry => entry.Timestamp).Take(limit).Reverse().Select(entry =>
-            new LogEntry(FormatTimestamp(entry.Timestamp), entry.Service, entry.Message)).ToArray();
+
+        var seen = new HashSet<(long Timestamp, string Service, string Message, string? Source, string? Level, string? Exception)>();
+        var unique = new List<LogEntry>(rawEntries.Count);
+        var duplicatesRemoved = 0;
+        foreach (var entry in rawEntries.OrderByDescending(entry => entry.Timestamp))
+        {
+            var timestamp = FormatTimestamp(entry.Timestamp);
+            var parsed = ParseLogEntry(timestamp, entry.Service, entry.RawMessage, raw: false);
+            var key = (entry.Timestamp, entry.Service, parsed.Message, parsed.Source, parsed.Level, parsed.Exception);
+            if (seen.Add(key))
+            {
+                unique.Add(raw ? new LogEntry(timestamp, entry.Service, Shorten(entry.RawMessage, 8192)) : parsed);
+            }
+            else
+            {
+                duplicatesRemoved++;
+            }
+        }
+
+        var truncated = unique.Count > limit;
+        var entries = unique.Take(limit).Reverse().ToArray();
+        return new LogReadResult(entries, truncated, duplicatesRemoved);
+    }
+
+    private static LogEntry ParseLogEntry(string timestamp, string service, string rawMessage, bool raw)
+    {
+        if (!raw && rawMessage.Length > 2 && rawMessage[0] == '{')
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(rawMessage);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    var root = doc.RootElement;
+                    var message = OptionalString(root, "Message") ?? OptionalString(root, "message") ?? OptionalString(root, "@mt");
+                    if (message is not null)
+                    {
+                        var level = OptionalString(root, "level") ?? OptionalString(root, "Level") ?? OptionalString(root, "@l");
+                        var source = OptionalString(root, "SourceContext") ?? OptionalString(root, "source");
+                        var traceId = OptionalString(root, "TraceId") ?? OptionalString(root, "traceId") ?? OptionalString(root, "trace_id");
+                        var exception = OptionalException(root, "Exception") ?? OptionalException(root, "@x") ?? OptionalException(root, "exception");
+                        return new LogEntry(
+                            timestamp,
+                            service,
+                            Shorten(message, 8192),
+                            level,
+                            source,
+                            traceId,
+                            exception is null ? null : Shorten(exception, 8192));
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+                // Keep non-JSON or malformed messages verbatim.
+            }
+        }
+        return new LogEntry(timestamp, service, Shorten(rawMessage, 8192));
+    }
+
+    private static string? OptionalString(JsonElement obj, string name) =>
+        obj.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.String ? prop.GetString() : null;
+
+    private static string? OptionalException(JsonElement obj, string name)
+    {
+        if (!obj.TryGetProperty(name, out var prop))
+        {
+            return null;
+        }
+        if (prop.ValueKind == JsonValueKind.String)
+        {
+            return prop.GetString();
+        }
+        if (prop.ValueKind == JsonValueKind.Object)
+        {
+            var type = OptionalString(prop, "Type");
+            var message = OptionalString(prop, "Message");
+            var stack = OptionalString(prop, "StackTrace");
+            var header = (type, message) switch
+            {
+                ({ Length: > 0 }, { Length: > 0 }) => $"{type}: {message}",
+                ({ Length: > 0 }, _) => type,
+                (_, { Length: > 0 }) => message,
+                _ => null
+            };
+            if (header is not null)
+            {
+                return string.IsNullOrWhiteSpace(stack) ? header : $"{header}{Environment.NewLine}{stack}";
+            }
+            return prop.GetRawText();
+        }
+        return null;
+    }
+
+    private static string FormatLogLine(LogEntry entry)
+    {
+        var level = string.IsNullOrWhiteSpace(entry.Level) ? "" : $" {entry.Level.ToUpperInvariant()}";
+        var source = string.IsNullOrWhiteSpace(entry.Source) ? "" : $" {entry.Source.Split('.')[^1]}";
+        var trace = string.IsNullOrWhiteSpace(entry.TraceId) ? "" : $" trace={entry.TraceId}";
+        var line = $"{entry.Timestamp} [{entry.Service}]{level}{source}{trace} {entry.Message}";
+        return string.IsNullOrWhiteSpace(entry.Exception) ? line : $"{line}{Environment.NewLine}{entry.Exception}";
     }
 
     private static string FormatTimestamp(long nanoseconds)
@@ -103,21 +224,56 @@ internal static class ObservabilityCommands
 
     private static async Task<int> LogsAsync(CliOptions options, ConsoleOutput output, CancellationToken cancellationToken)
     {
-        var service = options.Value("--service") ?? "api";
+        var traceId = options.Value("--trace-id");
+        if (traceId is not null && (traceId.Length is < 1 or > 32 || !traceId.All(char.IsAsciiHexDigit)))
+        {
+            throw new CliException("--trace-id must be a hexadecimal trace ID.");
+        }
+        var service = options.Value("--service") ?? (traceId is not null ? "all" : "api");
         if (string.IsNullOrWhiteSpace(service))
         {
             throw new CliException("--service requires a service name or all.");
         }
-        var since = options.Value("--since") ?? "10m";
-        var (start, end) = TimeWindow(since);
-        var limit = options.IntegerOption("--limit", 50);
-        var query = BuildLogQuery(service, options.Value("--grep"), options.Value("--level"));
+
+        var allSessions = options.Has("--all-sessions");
+        var runningStack = allSessions ? null : AspireStack.TryReadRunningState(AspireStack.StateDirectory());
+        var db = options.ExplicitDb ?? runningStack?.Db;
+        var explicitSince = options.Value("--since");
+        string since;
+        DateTimeOffset start;
+        DateTimeOffset end;
+        if (explicitSince is not null)
+        {
+            since = explicitSince;
+            (start, end) = TimeWindow(since);
+        }
+        else if (runningStack is not null)
+        {
+            since = "session";
+            start = runningStack.StartedAt.AddSeconds(-2);
+            end = DateTimeOffset.UtcNow;
+        }
+        else
+        {
+            since = "10m";
+            (start, end) = TimeWindow(since);
+        }
+
+        var limit = options.IntegerOption("--limit", 100);
+        // Fetch extra entries so duplicate sink lines and truncation detection stay accurate.
+        var fetchLimit = Math.Min(Math.Max(limit * 2 + 1, limit + 1), 5000);
+        var query = BuildLogQuery(service, options.Value("--grep"), options.Value("--level"), db, traceId, options.Value("--exclude"));
         var url = WithQuery(LokiUrl, ("query", query), ("start", UnixNanoseconds(start)), ("end", UnixNanoseconds(end)),
-            ("direction", "backward"), ("limit", Invariant(limit)));
+            ("direction", "backward"), ("limit", Invariant(fetchLimit)));
         using var response = await GetJsonAsync(url, "Loki", ContainerHint, cancellationToken);
-        var entries = ReadLogs(response.RootElement, limit);
-        output.Result(new { ok = true, service, since, query, count = entries.Length, entries },
-            FormatLines(entries.Select(entry => $"{entry.Timestamp} [{entry.Service}] {entry.Message}"), "No matching logs."));
+        var result = ReadLogsWithMetadata(response.RootElement, limit, options.Has("--raw"));
+        var text = FormatLines(result.Entries.Select(FormatLogLine), "No matching logs.");
+        if (result.Truncated)
+        {
+            text += $"{Environment.NewLine}[truncated: showing newest {limit} entries; pass --limit <n> or narrow with --grep/--exclude/--level/--trace-id]";
+        }
+        output.Result(new { ok = true, service, db, since, traceId, query, count = result.Entries.Length,
+            truncated = result.Truncated, duplicatesRemoved = result.DuplicatesRemoved, entries = result.Entries }, text);
         return 0;
     }
 

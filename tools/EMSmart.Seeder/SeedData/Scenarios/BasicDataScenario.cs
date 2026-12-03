@@ -75,9 +75,25 @@ public class BasicDataScenario : ScenarioBase, ISeedScenario
         }
     }
 
+    private async Task<PayorType> EnsurePayorType(string name)
+    {
+        var upper = name.ToUpperInvariant();
+        return await _context.GetOrCreateSingle<PayorType>(
+            pt => pt.Name != null && pt.Name.ToUpper() == upper,
+            pt => pt.Name != null && pt.Name.ToUpper() == upper,
+            async () => await new PayorTypeBuilder(_context)
+                .WithName(name)
+                .Build()
+        );
+    }
+
     private async Task CreateWellKnownPayors()
     {
         Console.WriteLine("  → Creating well-known payors...");
+
+        var selfPayType = await EnsurePayorType("Self-Pay");
+        var medicareType = await EnsurePayorType("Medicare");
+        var medicaidType = await EnsurePayorType("Medicaid");
 
         // BILL PATIENT (self-pay) - use GetOrCreateSingle to avoid duplicates
         await _context.GetOrCreateSingle<Payor>(
@@ -86,6 +102,8 @@ public class BasicDataScenario : ScenarioBase, ISeedScenario
             async () => await new PayorBuilder(_context)
                 .WithInternalName("BILL PATIENT")
                 .WithExternalName("BILL PATIENT")
+                .WithPayorType(selfPayType)
+                .WithIsSelfPay(true)
                 .Build()
         );
 
@@ -96,6 +114,7 @@ public class BasicDataScenario : ScenarioBase, ISeedScenario
             async () => await new PayorBuilder(_context)
                 .WithInternalName("MEDICARE")
                 .WithExternalName("Medicare")
+                .WithPayorType(medicareType)
                 .Build()
         );
 
@@ -106,6 +125,7 @@ public class BasicDataScenario : ScenarioBase, ISeedScenario
             async () => await new PayorBuilder(_context)
                 .WithInternalName("MEDICAID")
                 .WithExternalName("Medicaid")
+                .WithPayorType(medicaidType)
                 .Build()
         );
 

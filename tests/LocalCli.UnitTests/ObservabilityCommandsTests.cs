@@ -35,7 +35,53 @@ public class ObservabilityCommandsTests
         Assert.Equal("""{service_name=~".+"}""", ObservabilityCommands.BuildLogQuery("all", null, null));
         Assert.Equal("""{service_name="a\\b\"c"} |= "line\nC:\\logs \"case\"" |~ "(?i)\\b(ERR|Error|FTL|Fatal|Critical)\\b" """.TrimEnd(),
             ObservabilityCommands.BuildLogQuery("a\\b\"c", "line\nC:\\logs \"case\"", "ERROR"));
+        Assert.Equal("""{service_name="all-svc", db="am21776-local"} |= "abc123" |= "import" != "Pooling" """,
+            ObservabilityCommands.BuildLogQuery("all-svc", "import", null, db: "am21776-local", traceId: "abc123", exclude: "Pooling") + " ");
         Assert.Throws<CliException>(() => ObservabilityCommands.BuildLogQuery("api", null, "nonexistent"));
+    }
+
+    [Fact]
+    public void UnwrapsSerilogJsonDeduplicatesAndReportsTruncation()
+    {
+        var serilogLine = """{"Message":"Processing message \"Import\"","SourceContext":"EMSmartApi.Worker","TraceId":"0c6e4db0","Exception":{"Type":"NullReferenceException","Message":"boom","StackTrace":"   at Demo.Run()"},"level":"error"}""";
+        var serilogDuplicateWithUnderscoreLevel = """{"Message":"Processing message \"Import\"","SourceContext":"EMSmartApi.Worker","TraceId":"0c6e4db0","Exception":{"Type":"NullReferenceException","Message":"boom","StackTrace":"   at Demo.Run()"},"_level":"error","level":"error"}""";
+        var payload = JsonSerializer.SerializeToElement(new
+        {
+            status = "success",
+            data = new
+            {
+                result = new[]
+                {
+                    new
+                    {
+                        stream = new { service_name = "api" },
+                        values = new[]
+                        {
+                            new[] { "1700000003000000000", serilogLine },
+                            new[] { "1700000003000000000", serilogDuplicateWithUnderscoreLevel },
+                            new[] { "1700000002000000000", """{"Message":"second","level":"info"}""" },
+                            new[] { "1700000001000000000", """{"Message":"oldest","level":"info"}""" }
+                        }
+                    }
+                }
+            }
+        });
+
+        var result = ObservabilityCommands.ReadLogsWithMetadata(payload, limit: 2);
+        Assert.True(result.Truncated);
+        Assert.Equal(1, result.DuplicatesRemoved);
+        Assert.Equal(2, result.Entries.Length);
+        Assert.Equal("second", result.Entries[0].Message);
+        Assert.Equal("info", result.Entries[0].Level);
+        Assert.Equal("""Processing message "Import" """.TrimEnd(), result.Entries[1].Message);
+        Assert.Equal("error", result.Entries[1].Level);
+        Assert.Equal("EMSmartApi.Worker", result.Entries[1].Source);
+        Assert.Equal("0c6e4db0", result.Entries[1].TraceId);
+        Assert.Equal($"NullReferenceException: boom{Environment.NewLine}   at Demo.Run()", result.Entries[1].Exception);
+
+        var rawResult = ObservabilityCommands.ReadLogsWithMetadata(payload, limit: 2, raw: true);
+        Assert.Equal(serilogLine, rawResult.Entries[1].Message);
+        Assert.Null(rawResult.Entries[1].Level);
     }
 
     [Fact]

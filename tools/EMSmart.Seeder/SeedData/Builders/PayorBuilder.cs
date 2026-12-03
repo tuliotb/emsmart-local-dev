@@ -67,6 +67,14 @@ public class PayorBuilder : EntityBuilderBase<Payor>
     {
         LazyInit();
         _entity!.PayorType = payorType;
+        _entity.PayorTypeId = payorType.Id;
+        return this;
+    }
+
+    public PayorBuilder WithIsSelfPay(bool isSelfPay = true)
+    {
+        LazyInit();
+        _entity!.IsSelfPay = isSelfPay;
         return this;
     }
 
@@ -74,6 +82,7 @@ public class PayorBuilder : EntityBuilderBase<Payor>
     {
         LazyInit();
         _entity!.PayorFinancialClass = financialClass;
+        _entity.PayorFinancialClassId = financialClass.Id;
         return this;
     }
 
@@ -126,7 +135,7 @@ public class PayorBuilder : EntityBuilderBase<Payor>
         LazyInit();
 
         // Auto-select required lookup entities if not set
-        if (_entity!.PayorTypeId == 0)
+        if (_entity!.PayorType is null && _entity.PayorTypeId == 0)
         {
             var payorType = _context.GetRandom<PayorType>();
             if (payorType == null)
@@ -137,7 +146,7 @@ public class PayorBuilder : EntityBuilderBase<Payor>
             _entity!.PayorType = payorType;
         }
 
-        if (_entity!.PayorFinancialClassId == 0)
+        if (_entity!.PayorFinancialClass is null && _entity.PayorFinancialClassId == 0)
         {
             var financialClass = _context.GetRandom<PayorFinancialClass>();
             if (financialClass == null)

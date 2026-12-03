@@ -4,7 +4,7 @@ This repo contains standalone local dev tooling for EMSmart2.0 (E2). Run command
 
 ## Safety
 
-- Pass the user-authorized `--db <name>` explicitly to commands that use a database.
+- Pass the user-authorized `--db <name>` explicitly to commands that use a database. Scratch database names must end in `-local`, `-dev`, `-test`, or `-tests` (e.g. `am21776-local`) and never contain `prod`, `stage`, or `preprod`.
 - Leave `emsmart-local`, other database targets, and shared Docker volumes alone without explicit approval. Ask before adopting a populated database.
 - Run `e2 down` after testing. Keep `dev.local.json` out of Git.
 
@@ -17,14 +17,15 @@ Use `./development/e2` on macOS/Linux and `.\development\e2.cmd` in PowerShell o
 | `e2 doctor --db <db> --json` | Check containers, database migrations, running processes, and Seeder freshness. |
 | `e2 db-init --db <db> --json` | Initialize the database and provision local Floci resources. |
 | `e2 seed-schema [--entity <Name>] --json` | Inspect fields, relations, and enum values before writing a fixture. |
-| `e2 seed --db <db> --spec-file fixture.json --json` | Seed a fixture. Check `persisted`, IDs, and URLs in the report. |
+| `e2 seed --db <db> --spec-file fixture.json --json` | Seed a fixture (`SEED-SPEC-<key>:<encounterKey>` max 32 chars total). Check `persisted`, IDs, and URLs in the report. |
 | `e2 build api\|worker\|br\|seeder\|all` | Build the selected target. Add `--with-migrations` when editing migrations. |
-| `e2 up --only api --db <db> --detach --json` | Start the loopback API and wait for readiness. |
-| `e2 logs --service api --since 5m [--grep <text>] --json` | Inspect recent Loki logs. |
+| `e2 up --only api [--worker-queue <queue-id>] --db <db> --detach --json` | Pre-build and start the loopback API (plus `worker-app` when `--worker-queue` is set) and wait for readiness. Pass `--no-build` to skip pre-build. |
+| `e2 logs [--service api\|worker-app\|all] [--trace-id <id>] [--grep <text>] [--exclude <text>] [--level <lvl>] [--db <db>] [--all-sessions] [--json]` | Inspect structured, deduplicated Loki logs (auto-scoped to the active stack's DB and start time; reports `truncated`). |
 | `e2 traces [--service WebApi] [--trace-id <id>] --json` | Find Tempo traces or inspect one trace's spans. |
 | `e2 sql --db <db> --query "SELECT ..." --json` | Query Postgres in a read-only transaction (tables and columns are `snake_case`, e.g. `encounter`, `provider_id`; enums are native Postgres text values). |
 | `e2 audit [--entity Encounter --id <id>] --json` | Inspect changes captured by Audit Inbox. |
 | `e2 down --json` | Stop the detached stack and free its ports. |
+| `e2 db-drop --db <db> --yes --json` | Drop a `local-v1` scratch database after testing (refuses `emsmart-local`). |
 
 Call `http://127.0.0.1:5001/v1/...` without a bearer token. Check readiness at `/_health/ready`. Common routes are `/v1/encounters/{id}/info`, `/v1/encounters/{id}/billing`, `/v1/encounters/{id}/financial`, `/v1/encounters/charge-transactions?encounterId={id}`, `/v1/encounter-note?EncounterId={id}`, `/v1/providers/{id}`, `/v1/payors/{id}`, and `/v1/payor-types/{id}`.
 

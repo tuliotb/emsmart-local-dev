@@ -149,8 +149,53 @@ internal sealed class DotnetProjects(ProcessRunner processes, string toolingRoot
             File.SetLastWriteTimeUtc(stamp, startedAt);
         }
         var diagnostics = ParseBuildOutput(result.Output);
-        return new BuildResult(name, result.Ok, Program.Seconds(timer), !withMigrations, diagnostics.Errors,
+        var errors = diagnostics.Errors;
+        if (!result.Ok && errors.Length == 0)
+        {
+            errors = result.ErrorOutput.Split('\n')
+                .Select(line => line.Trim())
+                .Where(line => line.Length > 0)
+                .TakeLast(15)
+                .ToArray();
+        }
+        return new BuildResult(name, result.Ok, Program.Seconds(timer), !withMigrations, errors,
             diagnostics.ErrorCount, diagnostics.WarningCount);
+    }
+
+    internal static string[] UpBuildTargets(CliOptions options)
+    {
+        var targets = new List<string> { "api" };
+        if (!string.IsNullOrWhiteSpace(options.Value("--worker-queue")) ||
+            !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("Emsmart__WorkerQueueId")))
+        {
+            targets.Add("worker");
+        }
+        if (!options.Has("--only") && !options.Has("--no-billing-rules"))
+        {
+            targets.Add("br");
+        }
+        return [.. targets];
+    }
+
+    public async Task PreBuildForUpAsync(CliOptions options)
+    {
+        if (options.Has("--no-build"))
+        {
+            return;
+        }
+        var withMigrations = options.Has("--with-migrations");
+        foreach (var target in UpBuildTargets(options))
+        {
+            output.Info($"Pre-building {target} (SkipMigrations={Program.SkipMigrations(options)})...");
+            var build = await BuildProjectAsync(target, withMigrations, noRestore: false);
+            if (!build.Ok)
+            {
+                var detail = build.Errors.Length > 0
+                    ? Environment.NewLine + string.Join(Environment.NewLine, build.Errors.Select(error => $"  {error}"))
+                    : "";
+                throw new CliException($"Pre-build failed for {target} ({build.ErrorCount} errors in {build.Seconds}s). Fix compile errors before running e2 up.{detail}");
+            }
+        }
     }
 
     public async Task<int> BuildAsync(CliOptions options)

@@ -55,7 +55,10 @@ public static class SeedTargetDatabaseGuard
 
         if (ForbiddenDatabaseTokens.Any(database.Contains) || !hasAllowedName)
         {
-            throw new InvalidOperationException("Database guard rejected the target database name.");
+            throw new InvalidOperationException(
+                $"Database guard rejected target database name '{builder.Database}'. " +
+                $"Use a local scratch name ending in -local, -dev, -test, or -tests (for example '{builder.Database}-local'), " +
+                "and never include prod, production, stage, staging, or preprod.");
         }
 
         return builder;

@@ -7,13 +7,14 @@ internal sealed class CliOptions
     private static readonly string[] _commonOptions = ["--backend", "--db", "--json"];
     private static readonly string[] _valueOptions =
         ["--backend", "--db", "--spec", "--spec-file", "--recipe", "--scenario", "--mode", "--seed", "--frontend", "--entity",
-            "--only", "--wait-timeout", "--otel", "--service", "--since", "--grep", "--level", "--limit", "--query", "--file",
-            "--trace-id", "--min-ms", "--id", "--action", "--field", "--search"];
+            "--only", "--worker-queue", "--wait-timeout", "--otel", "--service", "--since", "--grep", "--exclude", "--level", "--limit",
+            "--query", "--file", "--trace-id", "--min-ms", "--id", "--action", "--field", "--search"];
     internal static readonly string[] SeedSources = ["--spec", "--spec-file", "--recipe", "--scenario"];
     private static readonly Dictionary<string, string[]> _commandOptions = new(StringComparer.Ordinal)
     {
         ["doctor"] = [],
         ["db-init"] = ["--skip-br", "--force-rebuild", "--adopt"],
+        ["db-drop"] = ["--yes"],
         ["migrate"] = ["--skip-br", "--force-rebuild", "--adopt"],
         ["build"] = ["--with-migrations", "--no-restore"],
         ["seed"] = [.. SeedSources, "--mode", "--seed", "--dry-run", "--yes"],
@@ -21,9 +22,9 @@ internal sealed class CliOptions
         ["seed-list"] = [],
         ["seed-validate"] = ["--spec", "--spec-file", "--recipe"],
         ["clean"] = ["--yes"],
-        ["up"] = ["--frontend", "--no-billing-rules", "--with-migrations", "--only", "--no-frontend", "--detach", "--wait-timeout", "--otel"],
+        ["up"] = ["--frontend", "--no-billing-rules", "--with-migrations", "--no-build", "--only", "--worker-queue", "--no-frontend", "--detach", "--wait-timeout", "--otel"],
         ["down"] = [],
-        ["logs"] = ["--service", "--since", "--grep", "--level", "--limit"],
+        ["logs"] = ["--service", "--since", "--grep", "--exclude", "--level", "--trace-id", "--limit", "--all-sessions", "--raw"],
         ["sql"] = ["--query", "--file", "--limit"],
         ["traces"] = ["--service", "--since", "--trace-id", "--min-ms", "--limit"],
         ["audit"] = ["--entity", "--id", "--action", "--field", "--search", "--limit", "--status"]
@@ -124,6 +125,10 @@ internal sealed class CliOptions
         {
             throw new CliException("--only accepts the 'api' profile.");
         }
+        if (options.Has("--worker-queue") && string.IsNullOrWhiteSpace(options.Value("--worker-queue")))
+        {
+            throw new CliException("--worker-queue requires a non-empty queue ID.");
+        }
         if (options.Value("--wait-timeout") is { } timeout)
         {
             if (!int.TryParse(timeout, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) || seconds <= 0)
@@ -160,6 +165,7 @@ internal sealed class CliOptions
         [
             "doctor" + common,
             "db-init [--skip-br] [--force-rebuild] [--adopt]" + common,
+            "db-drop --db <name> --yes" + json,
             "migrate [--skip-br] [--force-rebuild] [--adopt]" + common,
             "build [api|worker|br|seeder|all] [--with-migrations] [--no-restore]" + common,
             "seed (--spec <json> | --spec-file <path> | --recipe <name-or-path> | --scenario <name>) [--mode upsert|append|reset-scenario] [--seed N] [--dry-run] [--yes]" + common,
@@ -167,9 +173,9 @@ internal sealed class CliOptions
             "seed-list" + common,
             "seed-validate (--spec <json> | --spec-file <path> | --recipe <name-or-path>)" + common,
             "clean --yes" + common,
-            "up [--only api] [--frontend <path>] [--no-frontend] [--no-billing-rules] [--with-migrations] [--detach] [--wait-timeout <seconds>] [--otel aspire|lgtm]" + common,
+            "up [--only api] [--worker-queue <queue-id>] [--frontend <path>] [--no-frontend] [--no-billing-rules] [--with-migrations] [--no-build] [--detach] [--wait-timeout <seconds>] [--otel aspire|lgtm]" + common,
             "down" + common,
-            "logs [--service <name|all>] [--since <duration>] [--grep <text>] [--level <level>] [--limit <n>]" + json,
+            "logs [--service <name|all>] [--since <duration>] [--grep <text>] [--exclude <text>] [--level <level>] [--trace-id <id>] [--db <name>] [--all-sessions] [--raw] [--limit <n>]" + json,
             "sql --db <db> (--query <sql> | --file <path>) [--limit <n>]" + json,
             "traces [--service <name>] [--since <duration>] [--trace-id <id>] [--min-ms <n>] [--limit <n>]" + json,
             "audit [--entity <name>] [--id <entityId>] [--action <action>] [--field <field>] [--search <text>] [--limit <n>] [--status]" + json

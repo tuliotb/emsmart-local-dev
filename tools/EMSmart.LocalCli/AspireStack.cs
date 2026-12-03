@@ -47,6 +47,11 @@ internal sealed class AspireStack(string stateDirectory, ProcessRunner processes
         await Program.RestoreAspireToolsAsync(processes, aspire);
         var logPath = Path.Combine(stateDirectory, "aspire.log");
         var profile = options.Has("--only") ? "api" : "full";
+        var workerQueue = options.Value("--worker-queue") is { Length: > 0 } explicitQueue
+            ? explicitQueue
+            : Environment.GetEnvironmentVariable("Emsmart__WorkerQueueId") is { Length: > 0 } envQueue
+                ? envQueue
+                : null;
         var args = Program.UpArguments(options, backend).ToList();
         if ((options.ExplicitDb ?? options.ConfiguredDb) is null)
         {
@@ -70,37 +75,62 @@ internal sealed class AspireStack(string stateDirectory, ProcessRunner processes
             using var readyTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             readyTimeout.CancelAfter(TimeSpan.FromSeconds(options.WaitTimeoutSeconds));
             var relayExited = relay.WaitForExitAsync(readyTimeout.Token);
+            var apiReady = false;
             while (!readyTimeout.IsCancellationRequested)
             {
                 if (relay.HasExited)
                 {
                     throw new CliException($"Aspire exited before the API became ready (exit {relay.ExitCode}).{LogTail(logPath)}");
                 }
+                if (FindFailedResource(logPath, workerQueue is not null) is { } failedResource)
+                {
+                    // Allow ResourceLifecycleLogger to flush trailing child log lines to aspire.log.
+                    await Task.Delay(TimeSpan.FromMilliseconds(350), readyTimeout.Token);
+                    throw new CliException($"Resource '{failedResource}' failed to start.{LogTail(logPath)}");
+                }
                 var state = ReadState();
                 using var appHost = GetRunningProcess(state);
                 if (appHost is not null)
                 {
-                    try
+                    if (!apiReady)
                     {
-                        using var response = await http.GetAsync(ApiUrl + "/_health/ready", readyTimeout.Token);
-                        if (response.StatusCode == HttpStatusCode.OK && !appHost.HasExited)
+                        try
                         {
-                            var readySeconds = Program.Seconds(timer);
+                            using var response = await http.GetAsync(ApiUrl + "/_health/ready", readyTimeout.Token);
+                            if (response.StatusCode == HttpStatusCode.OK && !appHost.HasExited)
+                            {
+                                apiReady = true;
+                            }
+                        }
+                        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
+                        {
+                            // Retry while the API is starting or the health endpoint is still waiting on dependencies.
+                        }
+                    }
+
+                    if (apiReady && !appHost.HasExited && (workerQueue is null || HasResourceState(logPath, "worker-app", "Running")))
+                    {
+                        var readySeconds = Program.Seconds(timer);
+                        if (workerQueue is not null)
+                        {
+                            output.Result(new { ok = true, url = ApiUrl, dashboardUrl = DashboardUrl, state!.Pid,
+                                profile, db = state.Db, workerQueue, readySeconds, logPath },
+                                $"API ready at {ApiUrl} and worker-app running ({workerQueue}) in {readySeconds}s. Aspire PID {state.Pid}. Dashboard {DashboardUrl}. Logs {logPath}");
+                        }
+                        else
+                        {
                             output.Result(new { ok = true, url = ApiUrl, dashboardUrl = DashboardUrl, state!.Pid,
                                 profile, db = state.Db, readySeconds, logPath },
                                 $"API ready at {ApiUrl} in {readySeconds}s. Aspire PID {state.Pid}. Dashboard {DashboardUrl}. Logs {logPath}");
-                            return 0;
                         }
-                    }
-                    catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
-                    {
-                        // Retry while the API is starting or the health endpoint is still waiting on dependencies.
+                        return 0;
                     }
                 }
                 await Task.WhenAny(Task.Delay(_pollInterval, readyTimeout.Token), relayExited);
             }
             cancellationToken.ThrowIfCancellationRequested();
-            throw new CliException($"The API did not become ready within {options.WaitTimeoutSeconds}s.{LogTail(logPath)}");
+            var waitingOn = apiReady && workerQueue is not null ? $"worker-app ({workerQueue})" : "The API";
+            throw new CliException($"{waitingOn} did not become ready within {options.WaitTimeoutSeconds}s.{LogTail(logPath)}");
         }
         catch
         {
@@ -177,8 +207,17 @@ internal sealed class AspireStack(string stateDirectory, ProcessRunner processes
         }
     }
 
-    private StackState? ReadState() =>
-        File.Exists(_statePath) ? JsonSerializer.Deserialize<StackState>(File.ReadAllText(_statePath), _jsonOptions) : null;
+    private StackState? ReadState() => ReadState(_statePath);
+
+    internal static StackState? TryReadRunningState(string stateDirectory)
+    {
+        var state = ReadState(Path.Combine(stateDirectory, "stack.json"));
+        using var process = GetRunningProcess(state);
+        return process is null ? null : state;
+    }
+
+    private static StackState? ReadState(string statePath) =>
+        File.Exists(statePath) ? JsonSerializer.Deserialize<StackState>(File.ReadAllText(statePath), _jsonOptions) : null;
 
     private static Process? GetRunningProcess(StackState? state)
     {
@@ -479,6 +518,51 @@ internal sealed class AspireStack(string stateDirectory, ProcessRunner processes
                 log.WriteLine(e.Data);
             }
         }
+    }
+
+    internal static string? FindFailedResource(string logPath, bool watchWorker)
+    {
+        if (!File.Exists(logPath))
+        {
+            return null;
+        }
+        using var stream = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var reader = new StreamReader(stream);
+        while (reader.ReadLine() is { } line)
+        {
+            const string prefix = "[e2-resource-failed] ";
+            var index = line.IndexOf(prefix, StringComparison.Ordinal);
+            if (index < 0)
+            {
+                continue;
+            }
+            var name = line[(index + prefix.Length)..].Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+            if (string.Equals(name, "api", StringComparison.OrdinalIgnoreCase) ||
+                (watchWorker && string.Equals(name, "worker-app", StringComparison.OrdinalIgnoreCase)))
+            {
+                return name;
+            }
+        }
+        return null;
+    }
+
+    internal static bool HasResourceState(string logPath, string resourceName, string expectedState)
+    {
+        if (!File.Exists(logPath))
+        {
+            return false;
+        }
+        var marker = $"[e2-resource-state] {resourceName}={expectedState}";
+        using var stream = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var reader = new StreamReader(stream);
+        while (reader.ReadLine() is { } line)
+        {
+            if (line.Contains(marker, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static string LogTail(string logPath)

@@ -62,6 +62,9 @@ public class DatabaseSafetyTests
     [InlineData("db-init", "postgres", "Unsafe database name")]
     [InlineData("migrate", "template1", "Unsafe database name")]
     [InlineData("db-init", "emsmart_tpl_abc", "reserved for migration templates")]
+    [InlineData("db-init", "am21776", "not a valid local scratch name")]
+    [InlineData("db-init", "prod-local", "not a valid local scratch name")]
+    [InlineData("seed", "am21776", "am21776-local")]
     [InlineData("clean", "lab", "--yes")]
     public async Task GuardFailuresProduceJsonAndNonzeroExit(string command, string db, string expected)
     {
@@ -73,5 +76,48 @@ public class DatabaseSafetyTests
         Assert.False(json.RootElement.GetProperty("ok").GetBoolean());
         Assert.Contains(expected, json.RootElement.GetProperty("error").GetString());
         Assert.Empty(stderr.ToString());
+    }
+
+    [Theory]
+    [InlineData("ems-dev")]
+    [InlineData("ems-local")]
+    [InlineData("am21776-local")]
+    [InlineData("ticket-dev")]
+    [InlineData("smoke-test")]
+    [InlineData("smoke-tests")]
+    public void AcceptsLocalScratchDatabaseNames(string name)
+    {
+        Assert.Equal(name, Postgres.RequireLocalScratchDatabase(name));
+    }
+
+    [Theory]
+    [InlineData("am21776")]
+    [InlineData("ems-prod-local")]
+    [InlineData("stage-dev")]
+    [InlineData("preprod-test")]
+    public void RejectsNonScratchDatabaseNamesWithHelpfulHint(string name)
+    {
+        var error = Assert.Throws<CliException>(() => Postgres.RequireLocalScratchDatabase(name));
+        Assert.Contains("-local", error.Message);
+    }
+
+    [Theory]
+    [InlineData("db-drop", new[] { "db-drop", "--yes" }, "explicit --db")]
+    [InlineData("db-drop", new[] { "db-drop", "--db", "smoke-local" }, "--yes")]
+    [InlineData("db-drop", new[] { "db-drop", "--db", "emsmart-local", "--yes" }, "Refusing to drop default")]
+    [InlineData("db-drop", new[] { "db-drop", "--db", "emsmart_tpl_abc", "--yes" }, "migration template")]
+    [InlineData("db-drop", new[] { "db-drop", "--db", "am21776", "--yes" }, "not a valid local scratch name")]
+    public void DropGuardRejectsUnsafeTargets(string _, string[] args, string expected)
+    {
+        var options = CliOptions.Parse(args);
+        var error = Assert.Throws<CliException>(() => Program.ValidateDropTarget(options));
+        Assert.Contains(expected, error.Message);
+    }
+
+    [Fact]
+    public void DropGuardAcceptsConfirmedScratchDatabase()
+    {
+        var options = CliOptions.Parse(["db-drop", "--db", "smoke-local", "--yes"]);
+        Assert.Equal("smoke-local", Program.ValidateDropTarget(options));
     }
 }

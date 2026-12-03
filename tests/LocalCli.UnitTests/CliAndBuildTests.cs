@@ -54,6 +54,30 @@ public class CliAndBuildTests
         Assert.Throws<CliException>(() => CliOptions.Parse(["up", "--otel", "invalid"]));
     }
 
+    [Fact]
+    public void UpPassesWorkerQueueAndBuildsExpectedTargets()
+    {
+        var apiOnly = CliOptions.Parse(["up", "--only", "api", "--detach"]);
+        Assert.Equal(["api"], DotnetProjects.UpBuildTargets(apiOnly));
+
+        var apiWithWorker = CliOptions.Parse(["up", "--only", "api", "--worker-queue", "encounter-import-queue", "--detach"]);
+        Assert.Contains("--Emsmart:WorkerQueueId=encounter-import-queue", Program.UpArguments(apiWithWorker, "."));
+        Assert.Equal(["api", "worker"], DotnetProjects.UpBuildTargets(apiWithWorker));
+
+        var full = CliOptions.Parse(["up", "--detach"]);
+        Assert.Equal(["api", "br"], DotnetProjects.UpBuildTargets(full));
+
+        var fullNoBr = CliOptions.Parse(["up", "--no-billing-rules", "--no-build", "--detach"]);
+        Assert.Equal(["api"], DotnetProjects.UpBuildTargets(fullNoBr));
+        Assert.True(fullNoBr.Has("--no-build"));
+    }
+
+    [Fact]
+    public void UpRejectsBlankWorkerQueue()
+    {
+        Assert.Throws<CliException>(() => CliOptions.Parse(["up", "--worker-queue="]));
+    }
+
     [Theory]
     [InlineData(true, true, "-p:SkipMigrations=false")]
     [InlineData(false, false, "-p:SkipMigrations=true")]

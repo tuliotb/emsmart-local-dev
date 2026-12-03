@@ -22,7 +22,7 @@ public class EncounterTransactionBuilder : EntityBuilderBase<EncounterTransactio
                 FakerConstants.MaxTransactionAmountCents),
             PostedAtTimestamp = _faker.Date.Recent(FakerConstants.RecentDaysRange / 3).SetKindUnspecified(),
             Status = _faker.Random.Enum<EncounterTransactionStatus>(),
-            Category = _faker.Random.Enum<EncounterTransactionCategory>(),
+            Category = _faker.PickRandom(EncounterTransactionCategory.Manual, EncounterTransactionCategory.Batch, EncounterTransactionCategory.Auto_Charge),
             IsReversed = false,
             Sequence = _faker.Random.Number(FakerConstants.MinEncounterSequence, FakerConstants.MinUniqueNumberSuffix),
             UserSource = _faker.PickRandom(FakerConstants.UserSources),
@@ -160,6 +160,7 @@ public class EncounterTransactionBuilder : EntityBuilderBase<EncounterTransactio
         return this
             .WithType(EncounterTransactionType.Charge)
             .WithStatus(EncounterTransactionStatus.Posted)
+            .WithCategory(EncounterTransactionCategory.Manual)
             .WithBalanceAmount(balanceAmountInCents)
             .WithIsReversed(false);
     }
@@ -173,6 +174,7 @@ public class EncounterTransactionBuilder : EntityBuilderBase<EncounterTransactio
         return this
             .WithType(EncounterTransactionType.Charge)
             .WithStatus(EncounterTransactionStatus.Pending)
+            .WithCategory(EncounterTransactionCategory.Manual)
             .WithBalanceAmount(balanceAmountInCents)
             .WithIsReversed(false);
     }
@@ -186,6 +188,7 @@ public class EncounterTransactionBuilder : EntityBuilderBase<EncounterTransactio
         return this
             .WithType(EncounterTransactionType.Charge)
             .WithStatus(EncounterTransactionStatus.Posted)
+            .WithCategory(EncounterTransactionCategory.Reversal)
             .WithBalanceAmount(balanceAmountInCents)
             .WithIsReversed(true);
     }
@@ -198,6 +201,7 @@ public class EncounterTransactionBuilder : EntityBuilderBase<EncounterTransactio
         return this
             .WithType(EncounterTransactionType.Credit)
             .WithStatus(EncounterTransactionStatus.Posted)
+            .WithCategory(EncounterTransactionCategory.Manual)
             .WithBalanceAmount(balanceAmountInCents)
             .WithIsReversed(false);
     }

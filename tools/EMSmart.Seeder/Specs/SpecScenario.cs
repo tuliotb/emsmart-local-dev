@@ -279,22 +279,37 @@ internal sealed class SpecScenario(BuilderContext context, SeedSpec spec) : Mode
             return payor;
         }
 
-        var type = typeName is null ? null : await Context.DbContext.PayorTypes.OrderBy(row => row.Id)
-            .FirstOrDefaultAsync(row => row.Name!.ToUpper() == upperTypeName, ct) ??
-            await new PayorTypeBuilder(Context).WithName(typeName).Build();
-
         var internalName = fixture.Name;
         if (internalName is null)
         {
             internalName = state is null ? (typeName == "Self-Pay" ? "BILL PATIENT" : upperTypeName!) : $"{state} {upperTypeName}";
+            var upperInternal = internalName.ToUpperInvariant();
+            var existingByName = await payors.FirstOrDefaultAsync(
+                row => row.InternalName != null && row.InternalName.ToUpper() == upperInternal, ct);
+            if (existingByName is not null)
+            {
+                if (state is null || existingByName.PrimaryState == state)
+                {
+                    Context.Register(existingByName);
+                    return existingByName;
+                }
+                internalName = $"{state} {internalName}";
+            }
         }
+        var type = typeName is null ? null : await Context.DbContext.PayorTypes.OrderBy(row => row.Id)
+            .FirstOrDefaultAsync(row => row.Name!.ToUpper() == upperTypeName, ct) ??
+            await new PayorTypeBuilder(Context).WithName(typeName).Build();
+
         var builder = new PayorBuilder(Context).WithInternalName(internalName).WithExternalName(fixture.Name ?? internalName);
+        if (type is not null)
+        {
+            builder.WithPayorType(type);
+        }
         payor = builder.BuildWithoutSave();
         payor.PrimaryState = state ?? payor.PrimaryState;
         payor.IsEnabled = true;
         if (type is not null)
         {
-            payor.PayorTypeId = type.Id;
             payor.IsSelfPay = typeName == "Self-Pay";
         }
         Engine.ApplyOverrides(payor, null);

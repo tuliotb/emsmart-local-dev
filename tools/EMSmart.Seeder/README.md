@@ -10,7 +10,7 @@ The Seeder applies pending EF Core migrations, builds the complete entity graph 
 
 ## Quick start
 
-Set `backend` in the tooling root's `dev.local.json` or pass `--backend <path>` to each command. Use your own scratch database name.
+Set `backend` in the tooling root's `dev.local.json` or pass `--backend <path>` to each command. Use your own scratch database name ending in `-local`, `-dev`, `-test`, or `-tests` (never containing `prod`, `stage`, or `preprod`).
 
 ```sh
 docker compose -f development/local-development/docker-compose.yml up -d
@@ -38,7 +38,7 @@ Use `.\development\e2.cmd` in PowerShell or CMD. Add `--dry-run` to the seed com
 }
 ```
 
-`upsert` reuses existing encounters with the same seed identity. `--mode reset-scenario --yes` removes encounters belonging to the spec and seeds replacements. Shared lookup data is reused. Use `entities` for extra EF model rows and `linkTo` to attach them to encounters or earlier rows. Supply a mapped unique key or a name for generic rows you expect to reuse. E2 has no note pin field. `isPinned` records a `seed-note-pin-<id>` encounter tag.
+Keep `key` at most 22 characters. `upsert` reuses existing encounters with the same seed identity. `--mode reset-scenario --yes` removes encounters belonging to the spec and seeds replacements. Shared lookup data is reused. Use `entities` for extra EF model rows and `linkTo` to attach them to encounters or earlier rows. Supply a mapped unique key or a name for generic rows you expect to reuse. E2 has no note pin field. `isPinned` records a `seed-note-pin-<id>` encounter tag.
 
 JSON reports contain numeric IDs under `entities`, encounter upsert counts under `inserted` and `reused`, and EF insert counts by entity type under `created`. Dry-run IDs are provisional. Set `EMSEEDER_API_URL` or `EMSEEDER_UI_URL` when using custom local endpoints.
 

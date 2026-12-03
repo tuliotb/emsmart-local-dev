@@ -21,6 +21,9 @@ public sealed record SeedError(string Code, string Step, string? Entity, string?
         Npgsql.PostgresException postgres => new(
             postgres.SqlState, step, postgres.TableName, postgres.ColumnName, postgres.MessageText, postgres.ConstraintName),
         OperationCanceledException => new("cancelled", step, null, null, "The seed operation was cancelled.", null),
+        InvalidOperationException invalid when invalid.Message.Contains("Database guard rejected target database name", StringComparison.Ordinal) =>
+            new("seed_failed", step, null, "db", invalid.Message,
+                "Use a database name ending in -local, -dev, -test, or -tests (e.g. my-ticket-local)."),
         _ => new("seed_failed", step, null, null, exception.Message, null)
     };
 }

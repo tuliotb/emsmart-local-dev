@@ -95,4 +95,22 @@ public class AspireStackTests
             $"44000 {Path.Combine(other, "src", "WebApi", "bin", "Debug", "net8.0", "EMSmartApi.WebApi")}",
             backend));
     }
+
+    [Fact]
+    public void DetectsResourceStateAndFailureMarkersInAspireLog()
+    {
+        using var directory = new TemporaryDirectory();
+        var log = directory.Write("aspire.log", string.Join('\n',
+            "[e2-resource-state] api=Starting",
+            "[e2-resource-state] worker-app=Running",
+            "[e2-resource-failed] worker-app state=FailedToStart exitCode=1"));
+
+        Assert.True(AspireStack.HasResourceState(log, "worker-app", "Running"));
+        Assert.False(AspireStack.HasResourceState(log, "api", "Running"));
+        Assert.Null(AspireStack.FindFailedResource(log, watchWorker: false));
+        Assert.Equal("worker-app", AspireStack.FindFailedResource(log, watchWorker: true));
+
+        var apiFailLog = directory.Write("aspire-api-fail.log", "[e2-resource-failed] api state=FailedToStart exitCode=1");
+        Assert.Equal("api", AspireStack.FindFailedResource(apiFailLog, watchWorker: false));
+    }
 }

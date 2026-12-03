@@ -33,6 +33,8 @@ internal sealed class EmsmartSettings
     public string Region { get; }
     public IReadOnlyDictionary<string, string> WorkerQueues { get; }
     public string WorkerQueueId { get; }
+    public bool IncludeWorker { get; }
+    public bool AutoStartWorker { get; }
     public string AuditQueueUrl => QueueUrl(_queues["audit-queue"]);
     private readonly string _localDisplayName;
 
@@ -143,9 +145,13 @@ internal sealed class EmsmartSettings
             .Select(queue => queue["Id"]!)
             .Where(id => !otherServiceQueues.Contains(id))
             .ToDictionary(id => id, id => QueueUrl(_queues[id]));
-        WorkerQueueId = configuration["Emsmart:WorkerQueueId"]
-            ?? (IdentityVerification is null ? "worker-queue" : "identity-verification-queue");
-        if (!ApiOnly && !WorkerQueues.ContainsKey(WorkerQueueId))
+        var explicitWorkerQueue = configuration["Emsmart:WorkerQueueId"];
+        IncludeWorker = !ApiOnly || !string.IsNullOrWhiteSpace(explicitWorkerQueue);
+        AutoStartWorker = !string.IsNullOrWhiteSpace(explicitWorkerQueue) || (!ApiOnly && IdentityVerification is not null);
+        WorkerQueueId = !string.IsNullOrWhiteSpace(explicitWorkerQueue)
+            ? explicitWorkerQueue
+            : (IdentityVerification is null ? "worker-queue" : "identity-verification-queue");
+        if (IncludeWorker && !WorkerQueues.ContainsKey(WorkerQueueId))
         {
             throw new InvalidOperationException($"Unknown WorkerApp queue '{WorkerQueueId}'. Choose one of: {string.Join(", ", WorkerQueues.Keys.Order())}.");
         }
@@ -226,7 +232,9 @@ internal sealed class EmsmartSettings
                 .WithEnvironment("Serilog__WriteTo__0__Name", "GrafanaLoki")
                 .WithEnvironment("Serilog__WriteTo__0__Args__uri", "http://127.0.0.1:3100")
                 .WithEnvironment("Serilog__WriteTo__0__Args__labels__0__key", "service_name")
-                .WithEnvironment("Serilog__WriteTo__0__Args__labels__0__value", app.Resource.Name);
+                .WithEnvironment("Serilog__WriteTo__0__Args__labels__0__value", app.Resource.Name)
+                .WithEnvironment("Serilog__WriteTo__0__Args__labels__1__key", "db")
+                .WithEnvironment("Serilog__WriteTo__0__Args__labels__1__value", DatabaseName);
         }
         if (OtlpTarget == "lgtm")
         {

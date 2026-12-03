@@ -1,4 +1,5 @@
 using Aspire.Hosting.ApplicationModel;
+using Microsoft.Extensions.DependencyInjection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -7,6 +8,7 @@ var builder = DistributedApplication.CreateBuilder(new DistributedApplicationOpt
     Args = args,
     DashboardApplicationName = "EMSMC | Aspire"
 });
+builder.Services.AddHostedService<ResourceLifecycleLogger>();
 var settings = new EmsmartSettings(builder.Configuration, builder.AppHostDirectory);
 var toolingRoot = Path.GetFullPath("../../..", builder.AppHostDirectory);
 
@@ -160,6 +162,20 @@ void AddMigrations(string name, string migrationsProject, string startupProject,
         .WithParentRelationship(api);
 }
 AddMigrations("migrate-api", "src/Infrastructure/Infrastructure.csproj", "src/WebApi/WebAPI.csproj", "ApplicationDbContext");
+
+IResourceBuilder<ProjectResource>? workerApp = null;
+if (settings.IncludeWorker)
+{
+    // Wait for api so WebAPI and WorkerApp do not run MSBuild concurrently on shared Application/Infrastructure outputs.
+    workerApp = AddApp("worker-app", "src/WorkerApp/WorkerApp.csproj")
+        .WithQueuePicker(settings.WorkerQueues, settings.WorkerQueueId)
+        .WaitFor(api);
+    if (!settings.AutoStartWorker)
+    {
+        workerApp.WithExplicitStart();
+    }
+}
+
 if (settings.ApiOnly)
 {
     builder.Build().Run();
@@ -170,13 +186,6 @@ if (settings.IncludeBillingRules)
 {
     AddMigrations("migrate-billing-rules", "src/BillingRules/EMServices.BillingRules.Infrastructure/EMServices.BillingRules.Infrastructure.csproj",
         "src/BillingRules/BillingRules.WebApi/BillingRules.WebApi.csproj", "BillingRulesDbContext");
-}
-
-var workerApp = AddApp("worker-app", "src/WorkerApp/WorkerApp.csproj")
-    .WithQueuePicker(settings.WorkerQueues, settings.WorkerQueueId);
-if (settings.IdentityVerification is null)
-{
-    workerApp.WithExplicitStart();
 }
 
 // Only import the message and message-control settings, not a profile's remote credentials.
@@ -192,7 +201,7 @@ foreach (var profile in launchSettings.RootElement.GetProperty("profiles").Enume
     var job = AddApp("message-" + name, "src/WorkerApp/WorkerApp.csproj")
         .WithMessageEditor(message.GetString()!)
         .WithExplicitStart()
-        .WithParentRelationship(workerApp);
+        .WithParentRelationship(workerApp!);
     if (environment.TryGetProperty("MessageControl__SkipMessageControl", out var skip))
     {
         job.WithEnvironment("MessageControl__SkipMessageControl", skip.GetString());
@@ -243,7 +252,7 @@ builder.AddResource(new DatabaseRebuildResource("rebuild-local-database"))
     })
     .WithParentRelationship(seeder)
     .WithDatabaseRebuild(rebuildDatabaseProcess,
-        billingRulesWorker is null ? [api, workerApp] : [api, billingRulesWorker, workerApp]);
+        billingRulesWorker is null ? [api, workerApp!] : [api, billingRulesWorker, workerApp!]);
 foreach (var recipe in Directory.EnumerateFiles(Path.Combine(seederDirectory, "Recipes"), "*.json", SearchOption.AllDirectories).Order())
 {
     AddSeeder("seed-" + Path.GetFileNameWithoutExtension(recipe), "run", "--recipe", recipe)

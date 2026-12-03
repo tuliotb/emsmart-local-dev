@@ -57,7 +57,8 @@ public static class SpecValidator
         }
         if (IdentityPrefix.Length + spec.Key.Length > 32)
         {
-            throw Error("key", $"Maximum length is {32 - IdentityPrefix.Length}.");
+            throw Error("key", $"Maximum length is {32 - IdentityPrefix.Length}.",
+                hint: $"Shorten 'key' to at most {32 - IdentityPrefix.Length} characters (for example 'am21776-fixture').");
         }
 
         var reserved = new HashSet<string>(["provider", "patient", "payor", "encounter"], StringComparer.OrdinalIgnoreCase);
@@ -90,7 +91,8 @@ public static class SpecValidator
             }
             if (Identity(spec.Key, encounter, i).Length > 32)
             {
-                throw Error($"{path}.key", "The full seed identity exceeds 32 characters. Shorten the spec or encounter key.");
+                throw Error($"{path}.key", "The full seed identity exceeds 32 characters. Shorten the spec or encounter key.",
+                    hint: "Full identity is 'SEED-SPEC-<specKey>:<encounterKey>' (max 32 chars total, so specKey + encounterKey must be at most 21 chars).");
             }
             ValidateEnum<EncounterStatus>(encounter.Status, $"{path}.status");
             ValidateProvider(encounter.Provider, $"{path}.provider");

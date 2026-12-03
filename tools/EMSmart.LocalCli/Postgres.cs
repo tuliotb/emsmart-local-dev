@@ -11,12 +11,32 @@ internal sealed class Postgres(ProcessRunner processes)
 
     private static readonly Regex _databaseName = new(@"\A[A-Za-z0-9_-]{1,63}\z", RegexOptions.CultureInvariant);
     private static readonly HashSet<string> _reserved = new(["postgres", "template0", "template1"], StringComparer.OrdinalIgnoreCase);
+    private static readonly string[] _forbiddenTokens = ["prod", "production", "stage", "staging", "preprod"];
 
     internal static string RequireSafeDatabase(string name)
     {
         if (!_databaseName.IsMatch(name) || _reserved.Contains(name))
         {
             throw new CliException($"Unsafe database name '{name}': use 1 to 63 letters, digits, '_' or '-', never postgres/template0/template1.");
+        }
+        return name;
+    }
+
+    internal static string RequireLocalScratchDatabase(string name)
+    {
+        RequireSafeDatabase(name);
+        var lower = name.ToLowerInvariant();
+        var allowed = lower is "ems-dev" or "ems-local" or "emsmart-seeder-tests"
+            || lower.EndsWith("-dev", StringComparison.Ordinal)
+            || lower.EndsWith("-local", StringComparison.Ordinal)
+            || lower.EndsWith("-test", StringComparison.Ordinal)
+            || lower.EndsWith("-tests", StringComparison.Ordinal);
+        if (_forbiddenTokens.Any(lower.Contains) || !allowed)
+        {
+            throw new CliException(
+                $"Database name '{name}' is not a valid local scratch name. " +
+                $"End the name with -local, -dev, -test, or -tests (for example '{name}-local'), " +
+                "and never include prod, production, stage, staging, or preprod.");
         }
         return name;
     }
@@ -99,6 +119,9 @@ internal sealed class Postgres(ProcessRunner processes)
     }
 
     public Task CreateAsync(string db) => QueryAsync(processes, $"CREATE DATABASE {Identifier(db)};");
+
+    public Task DropDatabaseAsync(string db) =>
+        QueryAsync(processes, $"DROP DATABASE IF EXISTS {Identifier(db)} WITH (FORCE);");
 
     public Task DropStagingAsync(string db) =>
         QueryAsync(new ProcessRunner(CancellationToken.None), $"DROP DATABASE IF EXISTS {Identifier(db)} WITH (FORCE);");

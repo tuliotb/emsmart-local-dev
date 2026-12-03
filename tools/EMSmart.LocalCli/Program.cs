@@ -78,6 +78,10 @@ internal static class Program
             {
                 return await SqlCommand.RunAsync(options, processes, output, cancellationToken);
             }
+            if (options.Command == "db-drop")
+            {
+                return await DropScratchDatabaseAsync(options, new Postgres(processes), output);
+            }
             if (options.Command is "logs" or "traces" or "audit")
             {
                 return await ObservabilityCommands.RunAsync(options, output, cancellationToken);
@@ -99,6 +103,10 @@ internal static class Program
             {
                 throw new CliException("clean deletes seeded data from the database. Re-run with --yes to confirm.");
             }
+            if (options.Command is "db-init" or "seed" or "clean")
+            {
+                Postgres.RequireLocalScratchDatabase(options.Database);
+            }
 
             var backend = ResolveBackend(toolingRoot, options.Value("--backend"), local?.Backend);
 
@@ -117,9 +125,11 @@ internal static class Program
                 case "build":
                     return await projects.BuildAsync(options);
                 case "up" when options.Has("--detach"):
+                    await projects.PreBuildForUpAsync(options);
                     return await new AspireStack(AspireStack.StateDirectory(), processes, output)
                         .UpAsync(options, backend, toolingRoot, cancellationToken);
                 case "up":
+                    await projects.PreBuildForUpAsync(options);
                     return await UpAsync(options, backend, toolingRoot, processes, output);
                 default:
                     return await projects.SeedAsync(options, postgres);
@@ -187,6 +197,10 @@ internal static class Program
         {
             flags.Add("--Emsmart:Profile=api");
         }
+        if (options.Value("--worker-queue") is { } workerQueue)
+        {
+            flags.Add($"--Emsmart:WorkerQueueId={workerQueue}");
+        }
         if (options.Value("--otel") is { } otel)
         {
             flags.Add($"--Emsmart:OtlpTarget={otel}");
@@ -216,6 +230,47 @@ internal static class Program
             Path.Combine(aspire, "AppHost"), start => start.Environment["SkipMigrations"] = SkipMigrations(options),
             timeoutSeconds: null, inherit: true);
         return result.ExitCode;
+    }
+
+    internal static string ValidateDropTarget(CliOptions options)
+    {
+        var db = options.ExplicitDb;
+        if (string.IsNullOrWhiteSpace(db))
+        {
+            throw new CliException("db-drop requires an explicit --db <name>.");
+        }
+        if (!options.Has("--yes"))
+        {
+            throw new CliException($"db-drop permanently deletes database '{db}'. Re-run with --yes to confirm.");
+        }
+        if (string.Equals(db, Postgres.DefaultDatabase, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new CliException($"Refusing to drop default database '{Postgres.DefaultDatabase}'.");
+        }
+        if (db.StartsWith("emsmart_tpl_", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new CliException("Refusing to drop a migration template database.");
+        }
+        return Postgres.RequireLocalScratchDatabase(db);
+    }
+
+    private static async Task<int> DropScratchDatabaseAsync(CliOptions options, Postgres postgres, ConsoleOutput output)
+    {
+        var db = ValidateDropTarget(options);
+        await postgres.RequireRunningAsync();
+        if (!await postgres.ExistsAsync(db))
+        {
+            output.Result(new { ok = true, db, dropped = false, alreadyMissing = true }, $"{db}: does not exist.");
+            return 0;
+        }
+        var marker = await postgres.MarkerAsync(db);
+        if (marker != Postgres.TargetMarker)
+        {
+            throw new CliException($"{db} does not have the {Postgres.TargetMarker} marker. Refusing to drop it.");
+        }
+        await postgres.DropDatabaseAsync(db);
+        output.Result(new { ok = true, db, dropped = true }, $"{db}: dropped.");
+        return 0;
     }
 
     internal static async Task RestoreAspireToolsAsync(ProcessRunner processes, string aspire)

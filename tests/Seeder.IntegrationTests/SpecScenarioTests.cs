@@ -45,6 +45,30 @@ public sealed class SpecScenarioTests
         Assert.Same(payor, await scenario.EnsurePayorAsync(fixture, CancellationToken.None));
     }
 
+    [Fact]
+    public async Task DefaultSelfPayReusesExistingBillPatientEvenWhenPayorTypeDiffers()
+    {
+        await using var db = CreateContext();
+        var scenario = await CreateScenarioAsync(db);
+        var otherType = new PayorType { Name = "Commercial 123", PaymentSourceCode = "C1", IsEnabled = true };
+        db.PayorTypes.Add(otherType);
+        var existing = new Payor
+        {
+            InternalName = "BILL PATIENT",
+            ExternalName = "BILL PATIENT",
+            PayorType = otherType,
+            PayorFinancialClassId = db.PayorFinancialClasses.First().Id,
+            IsEnabled = true
+        };
+        db.Payors.Add(existing);
+        await db.SaveChangesAsync();
+
+        var resolved = await scenario.EnsurePayorAsync(new PayorSpec(), CancellationToken.None);
+
+        Assert.Same(existing, resolved);
+        Assert.Single(db.Payors, p => p.InternalName == "BILL PATIENT");
+    }
+
     [Theory]
     [InlineData(null, 2.5, 2.5, 25000, 62500)]
     [InlineData(18.41, 2.5, 2.5, 1841, 4603)]
