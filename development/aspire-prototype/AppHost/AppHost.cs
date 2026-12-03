@@ -115,11 +115,13 @@ IResourceBuilder<ProjectResource> AddApp(string name, string relativeProject, in
     return app;
 }
 
+var api = AddApp("api", "src/WebApi/WebAPI.csproj", 5001);
 // Billing Rules V2 is E2's in-repo worker under src/BillingRules, not the retired external repo.
+// Wait for api so WebAPI and BillingRules.WorkerApp do not run MSBuild concurrently on shared Application/Infrastructure outputs.
 IResourceBuilder<ProjectResource>? billingRulesWorker = !settings.ApiOnly && settings.IncludeBillingRules
     ? AddApp("billing-rules-worker", "src/BillingRules/BillingRules.WorkerApp/BillingRules.WorkerApp.csproj", 5002)
+        .WaitFor(api)
     : null;
-var api = AddApp("api", "src/WebApi/WebAPI.csproj", 5001);
 
 if (!settings.RealAws)
 {
