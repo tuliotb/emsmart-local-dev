@@ -120,6 +120,41 @@ public sealed class SpecScenarioTests
         Assert.Equal(10000, transaction.BalanceAmount);
     }
 
+    [Theory]
+    [InlineData("A0425", ChargeSystemCode.Mileage, "Mileage")]
+    [InlineData("A0427", ChargeSystemCode.Base_Rate, "Base Rate")]
+    public async Task AddChargeInfersSystemCodeAndChargeTypeForStandardAmbulanceHcpcs(
+        string hcpcsCode, ChargeSystemCode expectedSystemCode, string expectedChargeType)
+    {
+        await using var db = CreateContext();
+        var context = new BuilderContext(db, seed: 12345);
+        var financialClass = new PayorFinancialClass { Name = "Fixture" };
+        var mileageType = new ChargeType { Name = "Mileage", IsEnabled = true };
+        var baseRateType = new ChargeType { Name = "Base Rate", IsEnabled = true };
+        var otherType = new ChargeType { Name = "Supplies", IsEnabled = true };
+        db.AddRange(financialClass, mileageType, baseRateType, otherType);
+        await db.SaveChangesAsync();
+        context.Register(financialClass);
+        context.Register(mileageType);
+        context.Register(baseRateType);
+        context.Register(otherType);
+
+        var scenario = new SpecScenario(context, new SeedSpec { Key = "test" });
+        var provider = new Provider();
+        var encounter = new Encounter { Provider = provider, Status = EncounterStatus.New };
+        db.AddRange(encounter, new AccountingPeriod { Provider = provider, IsOpen = true });
+        await db.SaveChangesAsync();
+
+        await scenario.AddChargeAsync(encounter, provider, new ChargeSpec
+        {
+            Hcpcs = hcpcsCode, Quantity = 1, UnitPrice = 25m
+        }, 1, CancellationToken.None);
+
+        var charge = Assert.Single(db.Charges);
+        Assert.Equal(expectedSystemCode, charge.SystemCode);
+        Assert.Equal(expectedChargeType, (await db.ChargeTypes.FindAsync(charge.ChargeTypeId))?.Name);
+    }
+
     private static async Task<SpecScenario> CreateScenarioAsync(ApplicationDbContext db)
     {
         var context = new BuilderContext(db, seed: 12345);
@@ -150,7 +185,7 @@ public sealed class SpecScenarioTests
             }
             var types = new HashSet<Type>
             {
-                typeof(Payor), typeof(PayorType), typeof(PayorFinancialClass), typeof(Charge), typeof(HcpcsCode),
+                typeof(Payor), typeof(PayorType), typeof(PayorFinancialClass), typeof(Charge), typeof(ChargeType), typeof(HcpcsCode),
                 typeof(AccountingPeriod), typeof(Provider), typeof(Encounter), typeof(EncounterTransaction),
                 typeof(EncounterTransactionChargeAttribute), typeof(Patient), typeof(PatientLock), typeof(EncounterFile),
                 typeof(EncounterTag), typeof(Location), typeof(LocationType), typeof(Track), typeof(Step), typeof(CancelEncounterReason)
