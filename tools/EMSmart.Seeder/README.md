@@ -562,8 +562,6 @@ Migrations run before and outside the scenario transaction. Each scenario then o
 - Exception → rollback
 - Ctrl+C → cancellation and rollback
 
-For the default baseline, `basic` and `billing-rules` are separate scenario transactions. If `basic` commits and `billing-rules` fails, only the latter is rolled back.
-
 ## Reports and exit codes
 
 Successful scenario executions write JSON under `artifacts/seeder-runs/`. Reports include the scenario, recipe, mode, seed, tenant, target database, timestamps, created entity counts, generated natural keys, metrics, and warnings.
@@ -585,7 +583,7 @@ Failures before scenario execution are printed to stderr and do not create a rep
 | Missing `emsmart.seeder_target=local-v1` | Run the `ALTER DATABASE` command from the setup section, then retry. |
 | Unknown parameter | Run `describe <scenario>` and use the exact listed name. |
 | Invalid parameter type | Match the parameter's declared `int`, `bool`, or `string` type. |
-| Combined encounter count exceeds 1,000 | Reduce the effective `*Count` values. `post-track-change-rule` creates three buckets, so its maximum `encounterCount` is 333. |
+| Combined encounter count exceeds 1,000 | Reduce the effective encounter count parameters. |
 | Reset exits with code 2 | Confirm interactively or pass `--yes` for a non-interactive local run. |
 | Npgsql enum error after migration | Close external connections and rerun; the CLI reloads PostgreSQL types after migrations. |
 | Docker-backed tests fail | Verify the Docker daemon is running. |
@@ -596,6 +594,6 @@ Failures before scenario execution are printed to stderr and do not create a rep
 dotnet build tools/EMSmart.Seeder/EMSmart.Seeder.csproj --verbosity minimal
 dotnet run --project tools/EMSmart.Seeder -- --help
 dotnet run --project tools/EMSmart.Seeder -- list
-dotnet run --project tools/EMSmart.Seeder -- describe post-track-change-rule
+dotnet run --project tools/EMSmart.Seeder -- describe realistic-population
 dotnet test tests/Seeder.IntegrationTests/ --verbosity minimal
 ```
