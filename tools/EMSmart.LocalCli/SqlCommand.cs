@@ -26,7 +26,7 @@ internal static class SqlCommand
         }
 
         var rows = useJson
-            ? JsonSerializer.Deserialize<JsonElement[]>(result.Stdout)!
+            ? ParseJsonRows(result.Stdout)
             : ReadCsv(result.Stdout, limit);
         var truncated = rows.Length > limit;
         if (truncated)
@@ -244,6 +244,11 @@ internal static class SqlCommand
         var close = sql.IndexOf(delimiter, end + 1, StringComparison.Ordinal);
         return close >= 0 ? close + delimiter.Length : throw new CliException("Unterminated dollar-quoted SQL value.");
     }
+
+    internal static JsonElement[] ParseJsonRows(string stdout) =>
+        string.IsNullOrWhiteSpace(stdout)
+            ? []
+            : JsonSerializer.Deserialize<JsonElement[]>(stdout) ?? [];
 
     private static JsonElement[] ReadCsv(string csv, int limit)
     {

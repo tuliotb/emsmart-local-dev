@@ -86,4 +86,16 @@ public class SqlCommandTests
         Assert.Contains("\"ok\": false", stdout.ToString());
         Assert.DoesNotContain("docker", stdout.ToString());
     }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   \n")]
+    [InlineData("null")]
+    [InlineData("[]")]
+    public void ParseJsonRowsReturnsEmptyArrayForEmptyOrNullOutput(string raw)
+    {
+        var rows = SqlCommand.ParseJsonRows(raw);
+        Assert.NotNull(rows);
+        Assert.Empty(rows);
+    }
 }

@@ -520,7 +520,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         WriteState(state with { Services = updated });
 
         var elapsedSeconds = Program.Seconds(timer);
-        output.Result(new { ok = true, workerQueue = queueId, pid, logPath, elapsedSeconds },
+        output.Result(new { ok = true, workerQueue = queueId, queueId, pid, logPath, elapsedSeconds },
             $"Switched worker-app to '{queueId}' (pid {pid}) in {elapsedSeconds}s.");
         return 0;
     }

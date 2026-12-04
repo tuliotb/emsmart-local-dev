@@ -115,9 +115,9 @@ internal sealed class MigrationCache(ProcessRunner processes, string backend, st
             var bundle = Path.Combine(staging, BundleFilename(kind, OperatingSystem.IsWindows()));
             output.Info($"  [2/2] Packaging self-contained {kind} migration bundle...");
             var bundleTimer = Stopwatch.StartNew();
-            result = await processes.RunAsync(["dotnet", "tool", "run", "dotnet-ef", "--", "migrations", "bundle", "--force",
+            result = await processes.RunAsync(["dotnet", "tool", "run", "dotnet-ef", "--", "migrations", "bundle", "--force", "--no-build",
                 "--self-contained", "-r", RuntimeInformation.RuntimeIdentifier, "--project", Path.Combine(backend, project),
-                "--startup-project", startup, "--context", context, "--output", bundle], toolingRoot, MigrationsBuildEnvironment);
+                "--startup-project", startup, "--context", context, "--output", bundle], toolingRoot, MigrationsBuildEnvironment, timeoutSeconds: 600);
             if (!result.Ok || !File.Exists(bundle))
             {
                 throw new CliException($"dotnet-ef bundle failed for {kind}:\n{Program.Tail(result.Output, 2500)}");
