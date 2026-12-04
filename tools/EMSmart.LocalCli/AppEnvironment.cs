@@ -2,6 +2,7 @@ using System.Collections;
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace EMSmart.LocalCli;
 
@@ -305,6 +306,104 @@ internal static class AppEnvironment
         {
             yield return new KeyValuePair<string, string?>(prefix, node?.ToString());
         }
+    }
+
+    private static readonly Regex _featureFlagConstRegex = new(
+        @"public\s+const\s+string\s+(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*""(?<value>[^""]+)""",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    internal static (HashSet<string> Keys, Dictionary<string, string> Aliases) KnownFeatureFlags(string backend)
+    {
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        var aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        void Register(string key, string? alias = null)
+        {
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                return;
+            }
+            keys.Add(key);
+            aliases.TryAdd(NormalizeFlagName(key), key);
+            if (!string.IsNullOrWhiteSpace(alias))
+            {
+                aliases.TryAdd(alias, key);
+                aliases.TryAdd(NormalizeFlagName(alias), key);
+            }
+        }
+
+        foreach (var project in new[] { "WebApi", "WorkerApp" })
+        {
+            var merged = ReadMergedSettings(Path.Combine(backend, "src", project));
+            if (merged["FeatureFlags"] is JsonObject flags)
+            {
+                foreach (var (flagName, _) in flags)
+                {
+                    Register(flagName);
+                }
+            }
+        }
+
+        var commonFlagsPath = Path.Combine(backend, "integration", "EmsmartCommon", "src", "AppConfig", "Services", "FeatureFlags.cs");
+        if (File.Exists(commonFlagsPath))
+        {
+            foreach (Match match in _featureFlagConstRegex.Matches(File.ReadAllText(commonFlagsPath)))
+            {
+                Register(match.Groups["value"].Value, match.Groups["name"].Value);
+            }
+        }
+
+        return (keys, aliases);
+    }
+
+    internal static void ValidateFeatureOverrides(string backend, IReadOnlyDictionary<string, string> overrides, ConsoleOutput output)
+    {
+        var featureNames = overrides.Keys
+            .Where(key => key.StartsWith("FeatureFlags__", StringComparison.Ordinal))
+            .Select(key => key["FeatureFlags__".Length..])
+            .ToArray();
+        if (featureNames.Length == 0)
+        {
+            return;
+        }
+
+        var (knownKeys, aliases) = KnownFeatureFlags(backend);
+        foreach (var name in featureNames)
+        {
+            if (knownKeys.Contains(name))
+            {
+                continue;
+            }
+            if (aliases.TryGetValue(name, out var suggestion) || aliases.TryGetValue(NormalizeFlagName(name), out suggestion))
+            {
+                throw new CliException(
+                    $"Unknown feature flag '{name}'. Did you mean '{suggestion}'? E2 feature flags use snake_case.");
+            }
+            if (name.Any(char.IsUpper))
+            {
+                output.Info(
+                    $"WARNING: Feature flag '{name}' was not found in appsettings or EmsmartCommon FeatureFlags. E2 feature flags usually use snake_case (for example '{ToSnakeCase(name)}').");
+            }
+        }
+    }
+
+    private static string NormalizeFlagName(string value) =>
+        new(value.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
+
+    private static string ToSnakeCase(string value)
+    {
+        var chars = new List<char>(value.Length + 8);
+        for (var i = 0; i < value.Length; i++)
+        {
+            var ch = value[i];
+            if (char.IsUpper(ch) && i > 0 && value[i - 1] != '_' &&
+                (char.IsLower(value[i - 1]) || (i + 1 < value.Length && char.IsLower(value[i + 1]))))
+            {
+                chars.Add('_');
+            }
+            chars.Add(char.ToLowerInvariant(ch));
+        }
+        return new string(chars.ToArray());
     }
 
     private static JsonObject ReadJsonObject(string path)

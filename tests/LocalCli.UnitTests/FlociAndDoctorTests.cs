@@ -97,4 +97,99 @@ public class FlociAndDoctorTests
             """, excludePid: 5);
         Assert.Equal(new LocalProcess("worker", 7), Assert.Single(found));
     }
+
+    [Fact]
+    public void BucketNotificationXmlRoutesImportPrefixesToScopedQueues()
+    {
+        var queues = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["encounter-external-import-queue"] = "emsmart2-encounter-external-import-dev",
+            ["credit-batch-posting-queue"] = "emsmart2-credit-batch-posting-dev",
+            ["encounter-notes-queue"] = "emsmart2-encounter-notes-dev"
+        };
+
+        var (xml, count) = Floci.BuildBucketNotificationXml("am20778-local", queues, "encounter/external-import-requests");
+        var prefix = Floci.QueuePrefix("am20778-local");
+
+        Assert.Equal(3, count);
+        Assert.Contains($"arn:aws:sqs:us-east-1:000000000000:{prefix}emsmart2-encounter-external-import-dev", xml);
+        Assert.Contains("<Value>encounter/external-import-requests/</Value>", xml);
+        Assert.Contains($"arn:aws:sqs:us-east-1:000000000000:{prefix}emsmart2-credit-batch-posting-dev", xml);
+        Assert.Contains("<Value>import-credit-batches/input/</Value>", xml);
+        Assert.Contains($"arn:aws:sqs:us-east-1:000000000000:{prefix}emsmart2-encounter-notes-dev", xml);
+        Assert.Contains("<Value>import-encounter-notes/input/</Value>", xml);
+    }
+
+    [Fact]
+    public void FindOrphanedQueueUrlsKeepsActiveDatabasesAndIgnoresUnscopedQueues()
+    {
+        var activePrefix = Floci.QueuePrefix("active-local");
+        var stalePrefix = Floci.QueuePrefix("deleted-local");
+        string[] urls =
+        [
+            $"http://127.0.0.1:4566/000000000000/{activePrefix}emsmart2-api-worker-dev",
+            $"http://127.0.0.1:4566/000000000000/{stalePrefix}emsmart2-api-worker-dev",
+            "http://127.0.0.1:4566/000000000000/manual-custom-queue"
+        ];
+
+        var orphaned = Floci.FindOrphanedQueueUrls(urls, ["postgres", "active-local", "emsmart_tpl_abc_def"]);
+
+        Assert.Equal([$"http://127.0.0.1:4566/000000000000/{stalePrefix}emsmart2-api-worker-dev"], orphaned);
+    }
+
+    [Fact]
+    public void FeatureValidationRejectsPascalCaseAliasAndWarnsOnUnknownUppercase()
+    {
+        using var directory = new TemporaryDirectory();
+        directory.Write("src/WebApi/appsettings.Development.json", """
+            {
+              "FeatureFlags": {
+                "enable_mileage_reconciliation": true
+              }
+            }
+            """);
+        directory.Write("integration/EmsmartCommon/src/AppConfig/Services/FeatureFlags.cs", """
+            namespace EMSmartCommon.AppConfig.Services;
+            public static class FeatureFlags
+            {
+                public const string EnableLabels = "enable_labels";
+            }
+            """);
+
+        using var err = new StringWriter();
+        var output = new ConsoleOutput(json: false, TextWriter.Null, err);
+
+        // Exact snake_case passes cleanly.
+        AppEnvironment.ValidateFeatureOverrides(directory.Root, new Dictionary<string, string>
+        {
+            ["FeatureFlags__enable_mileage_reconciliation"] = "false",
+            ["FeatureFlags__enable_labels"] = "true",
+            ["FeatureFlags__brand_new_pr_flag"] = "true"
+        }, output);
+        Assert.Equal("", err.ToString());
+
+        // PascalCase matching a known snake_case flag throws with the real key.
+        var ex1 = Assert.Throws<CliException>(() => AppEnvironment.ValidateFeatureOverrides(directory.Root,
+            new Dictionary<string, string> { ["FeatureFlags__EnableMileageReconciliation"] = "false" }, output));
+        Assert.Contains("enable_mileage_reconciliation", ex1.Message);
+
+        // C# constant name from FeatureFlags.cs throws with the real key.
+        var ex2 = Assert.Throws<CliException>(() => AppEnvironment.ValidateFeatureOverrides(directory.Root,
+            new Dictionary<string, string> { ["FeatureFlags__EnableLabels"] = "false" }, output));
+        Assert.Contains("enable_labels", ex2.Message);
+
+        // Unknown uppercase flag warns on stderr without blocking.
+        AppEnvironment.ValidateFeatureOverrides(directory.Root,
+            new Dictionary<string, string> { ["FeatureFlags__BrandNewFlag"] = "true" }, output);
+        Assert.Contains("brand_new_flag", err.ToString());
+    }
+
+    [Fact]
+    public void ParsesPruneCommandOptions()
+    {
+        var options = CliOptions.Parse(["prune", "--dry-run", "--json"]);
+        Assert.Equal("prune", options.Command);
+        Assert.True(options.Has("--dry-run"));
+        Assert.True(options.Json);
+    }
 }

@@ -1,5 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Security;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -82,6 +84,200 @@ internal sealed class Floci(string backend, string toolingRoot, ConsoleOutput ou
         }
     }
 
+    internal static string ExternalImportFolder(string backend)
+    {
+        var webApi = Path.Combine(backend, "src", "WebApi");
+        var development = ReadSettings(Path.Combine(webApi, "appsettings.Development.json"));
+        var baseline = ReadSettings(Path.Combine(webApi, "appsettings.json"));
+        var folder = (string?)(development["EncounterImportConfiguration"]?["s3FolderExternal"]
+            ?? baseline["EncounterImportConfiguration"]?["s3FolderExternal"]);
+        return string.IsNullOrWhiteSpace(folder) ? "encounter/external-import-requests" : folder.Trim('/');
+    }
+
+    internal static (string Xml, int RuleCount) BuildBucketNotificationXml(
+        string db, IReadOnlyDictionary<string, string> queues, string externalImportFolder)
+    {
+        var prefix = QueuePrefix(db);
+        var rules = new (string Id, string FolderPrefix, string QueueId)[]
+        {
+            ("external-encounter-import", externalImportFolder.Trim('/') + "/", "encounter-external-import-queue"),
+            ("credit-batch-import", "import-credit-batches/input/", "credit-batch-posting-queue"),
+            ("encounter-notes-import", "import-encounter-notes/input/", "encounter-notes-queue")
+        };
+
+        var sb = new StringBuilder();
+        sb.Append("""<NotificationConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">""");
+        var count = 0;
+        foreach (var (id, folderPrefix, queueId) in rules)
+        {
+            if (!queues.TryGetValue(queueId, out var queueName))
+            {
+                continue;
+            }
+            var queueArn = $"arn:aws:sqs:us-east-1:{Account}:{prefix}{queueName}";
+            sb.Append("<QueueConfiguration>");
+            sb.Append($"<Id>{SecurityElement.Escape(id)}</Id>");
+            sb.Append($"<Queue>{SecurityElement.Escape(queueArn)}</Queue>");
+            sb.Append("<Event>s3:ObjectCreated:*</Event>");
+            sb.Append("<Filter><S3Key><FilterRule><Name>prefix</Name>");
+            sb.Append($"<Value>{SecurityElement.Escape(folderPrefix)}</Value>");
+            sb.Append("</FilterRule></S3Key></Filter>");
+            sb.Append("</QueueConfiguration>");
+            count++;
+        }
+        sb.Append("</NotificationConfiguration>");
+        return (sb.ToString(), count);
+    }
+
+    public async Task<int> ConfigureBucketNotificationsAsync(string db, CancellationToken cancellationToken)
+    {
+        if (!await ReachableAsync(cancellationToken))
+        {
+            return 0;
+        }
+        using var client = CreateClient();
+        await EnsureBucketAsync(client, cancellationToken);
+        var queues = QueueNames(backend);
+        return await PutBucketNotificationsAsync(client, db, queues, cancellationToken);
+    }
+
+    internal static async Task<string[]> DeleteScopedQueuesAsync(string db, CancellationToken cancellationToken)
+    {
+        return await DeleteQueuesByPrefixAsync(QueuePrefix(db), cancellationToken);
+    }
+
+    internal static async Task<string[]> ListLocalQueueUrlsAsync(CancellationToken cancellationToken)
+    {
+        if (!await ReachableAsync(cancellationToken))
+        {
+            return [];
+        }
+        using var client = CreateClient();
+        return await ListQueueUrlsAsync(client, "local-", cancellationToken);
+    }
+
+    internal static async Task<string[]> DeleteQueuesByPrefixAsync(string queueNamePrefix, CancellationToken cancellationToken)
+    {
+        if (!await ReachableAsync(cancellationToken))
+        {
+            return [];
+        }
+        using var client = CreateClient();
+        var urls = await ListQueueUrlsAsync(client, queueNamePrefix, cancellationToken);
+        var deleted = new List<string>(urls.Length);
+        foreach (var queueUrl in urls)
+        {
+            if (await DeleteQueueUrlAsync(client, queueUrl, cancellationToken))
+            {
+                deleted.Add(queueUrl.Split('/')[^1]);
+            }
+        }
+        return [.. deleted];
+    }
+
+    internal static async Task<int> DeleteQueueUrlsAsync(IEnumerable<string> queueUrls, CancellationToken cancellationToken)
+    {
+        if (!await ReachableAsync(cancellationToken))
+        {
+            return 0;
+        }
+        using var client = CreateClient();
+        var deleted = 0;
+        foreach (var queueUrl in queueUrls)
+        {
+            if (await DeleteQueueUrlAsync(client, queueUrl, cancellationToken))
+            {
+                deleted++;
+            }
+        }
+        return deleted;
+    }
+
+    internal static string[] FindOrphanedQueueUrls(IEnumerable<string> queueUrls, IEnumerable<string> activeDatabases)
+    {
+        var activePrefixes = activeDatabases
+            .Where(db => !db.StartsWith("emsmart_tpl_", StringComparison.OrdinalIgnoreCase))
+            .Select(QueuePrefix)
+            .ToHashSet(StringComparer.Ordinal);
+        return queueUrls
+            .Where(url =>
+            {
+                var name = url.Split('/')[^1];
+                return name.StartsWith("local-", StringComparison.Ordinal) &&
+                    !activePrefixes.Any(prefix => name.StartsWith(prefix, StringComparison.Ordinal));
+            })
+            .ToArray();
+    }
+
+    private static HttpClient CreateClient() =>
+        new(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(10) };
+
+    private static async Task EnsureBucketAsync(HttpClient client, CancellationToken cancellationToken)
+    {
+        using var bucketRequest = new HttpRequestMessage(HttpMethod.Put, $"{Url}/{Bucket}");
+        Authorize(bucketRequest, "s3");
+        using var bucketResponse = await client.SendAsync(bucketRequest, cancellationToken);
+        if (!bucketResponse.IsSuccessStatusCode && bucketResponse.StatusCode != HttpStatusCode.Conflict)
+        {
+            throw new CliException($"Floci bucket {Bucket} failed: HTTP {(int)bucketResponse.StatusCode}");
+        }
+    }
+
+    private async Task<int> PutBucketNotificationsAsync(
+        HttpClient client, string db, IReadOnlyDictionary<string, string> queues, CancellationToken cancellationToken)
+    {
+        var (xml, count) = BuildBucketNotificationXml(db, queues, ExternalImportFolder(backend));
+        if (count == 0)
+        {
+            return 0;
+        }
+        using var request = new HttpRequestMessage(HttpMethod.Put, $"{Url}/{Bucket}?notification")
+        {
+            Content = new StringContent(xml, Encoding.UTF8, "application/xml")
+        };
+        Authorize(request, "s3");
+        using var response = await client.SendAsync(request, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            throw new CliException($"Floci bucket notification setup on {Bucket} failed: HTTP {(int)response.StatusCode} {body[..Math.Min(300, body.Length)]}");
+        }
+        return count;
+    }
+
+    private static async Task<string[]> ListQueueUrlsAsync(HttpClient client, string prefix, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, Url + "/")
+        {
+            Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(new { QueueNamePrefix = prefix }))
+        };
+        request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(SqsContentType);
+        request.Headers.Add("X-Amz-Target", "AmazonSQS.ListQueues");
+        Authorize(request, "sqs");
+        using var response = await client.SendAsync(request, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            return [];
+        }
+        var node = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+        return node?["QueueUrls"] is JsonArray arr
+            ? arr.Select(item => item?.GetValue<string>()).Where(url => !string.IsNullOrEmpty(url)).Select(url => url!).ToArray()
+            : [];
+    }
+
+    private static async Task<bool> DeleteQueueUrlAsync(HttpClient client, string queueUrl, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, Url + "/")
+        {
+            Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(new { QueueUrl = queueUrl }))
+        };
+        request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(SqsContentType);
+        request.Headers.Add("X-Amz-Target", "AmazonSQS.DeleteQueue");
+        Authorize(request, "sqs");
+        using var response = await client.SendAsync(request, cancellationToken);
+        return response.IsSuccessStatusCode;
+    }
+
     public async Task<object> ProvisionAsync(string db, bool skipBr, CancellationToken cancellationToken)
     {
         if (!await ReachableAsync(cancellationToken))
@@ -90,7 +286,7 @@ internal sealed class Floci(string backend, string toolingRoot, ConsoleOutput ou
             return new { skipped = "floci not running" };
         }
 
-        using var client = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(10) };
+        using var client = CreateClient();
         try
         {
             var prefix = QueuePrefix(db);
@@ -125,13 +321,9 @@ internal sealed class Floci(string backend, string toolingRoot, ConsoleOutput ou
                 queueCount++;
             }
 
-            using var bucketRequest = new HttpRequestMessage(HttpMethod.Put, $"{Url}/{Bucket}");
-            Authorize(bucketRequest, "s3");
-            using var bucketResponse = await client.SendAsync(bucketRequest, cancellationToken);
-            if (!bucketResponse.IsSuccessStatusCode && bucketResponse.StatusCode != HttpStatusCode.Conflict)
-            {
-                throw new CliException($"Floci bucket {Bucket} failed: HTTP {(int)bucketResponse.StatusCode}");
-            }
+            await EnsureBucketAsync(client, cancellationToken);
+
+            var notifications = await PutBucketNotificationsAsync(client, db, queues, cancellationToken);
 
             var secrets = ReadSettings(Path.Combine(toolingRoot, "development", "local-development", "secrets.json"));
             foreach (var (name, value) in secrets)
@@ -139,7 +331,7 @@ internal sealed class Floci(string backend, string toolingRoot, ConsoleOutput ou
                 await CallAsync("secretsmanager", "secretsmanager.CreateSecret",
                     new { Name = $"emsmart-local/{name}", SecretString = JsonSerializer.Serialize(value) }, "application/x-amz-json-1.1");
             }
-            return new { queues = queueCount, bucket = Bucket, secrets = secrets.Count, prefix };
+            return new { queues = queueCount, bucket = Bucket, notifications, secrets = secrets.Count, prefix };
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

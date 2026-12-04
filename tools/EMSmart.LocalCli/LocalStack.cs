@@ -160,8 +160,13 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         var totalTimer = Stopwatch.StartNew();
         var db = options.Database;
         var envOverrides = CliOptions.ParseEnvironmentOverrides(options);
+        AppEnvironment.ValidateFeatureOverrides(backend, envOverrides, output);
         await EnsureContainersRunningAsync(toolingRoot, postgres, cancellationToken);
         var dbInitSeconds = await EnsureDatabaseInitializedAsync(options, db, postgres, database, cancellationToken);
+        if (dbInitSeconds == 0)
+        {
+            await database.Floci.ConfigureBucketNotificationsAsync(db, cancellationToken);
+        }
 
         var specs = PlanServices(options, backend, toolingRoot, db, local);
         var buildTimer = Stopwatch.StartNew();
@@ -390,7 +395,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         }
     }
 
-    public async Task<int> DownAsync(bool dropDb, Postgres postgres)
+    public async Task<int> DownAsync(bool dropDb, Postgres postgres, CancellationToken cancellationToken = default)
     {
         using var stackLock = Lock();
         var state = ReadState();
@@ -419,6 +424,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         var portsFree = !_portsInUse(activePorts);
 
         var droppedDb = false;
+        var deletedQueues = 0;
         if (dropDb)
         {
             var dropOptions = CliOptions.Parse(["db-drop", "--db", state.Db, "--yes"]);
@@ -434,6 +440,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
                 await postgres.DropDatabaseAsync(validated);
                 droppedDb = true;
             }
+            deletedQueues = (await Floci.DeleteScopedQueuesAsync(validated, cancellationToken)).Length;
         }
 
         var elapsedSeconds = Program.Seconds(timer);
@@ -443,10 +450,12 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
             stopped = state.Services.Select(s => new { s.Name, s.Pid }),
             db = state.Db,
             droppedDb,
+            deletedQueues,
             elapsedSeconds,
             portsFree
         }, $"Stopped {state.Services.Length} service(s) in {elapsedSeconds}s." +
             (droppedDb ? $" Dropped database '{state.Db}'." : "") +
+            (deletedQueues > 0 ? $" Deleted {deletedQueues} Floci queue(s)." : "") +
             (portsFree ? "" : " Some ports are still releasing."));
         return 0;
     }

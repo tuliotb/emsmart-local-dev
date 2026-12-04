@@ -71,7 +71,7 @@ internal static class Program
             }
             if (options.Command == "db-drop")
             {
-                return await DropScratchDatabaseAsync(options, new Postgres(processes), output);
+                return await DropScratchDatabaseAsync(options, new Postgres(processes), output, cancellationToken);
             }
             if (options.Command is "traces" or "audit" || (options.Command == "logs" && !options.Has("--console")))
             {
@@ -79,10 +79,14 @@ internal static class Program
             }
             var toolingRoot = FindToolingRoot(AppContext.BaseDirectory) ?? FindToolingRoot(Directory.GetCurrentDirectory())
                 ?? throw new CliException("Could not locate the EMSmart tooling checkout. Run the launcher from development/.");
+            if (options.Command == "prune")
+            {
+                return await PruneAsync(options, toolingRoot, ReadLocalSettings(toolingRoot), new Postgres(processes), output, cancellationToken);
+            }
             if (options.Command == "down")
             {
                 return await new LocalStack(LocalStack.StateDirectory(), processes, output)
-                    .DownAsync(options.Has("--drop-db"), new Postgres(processes));
+                    .DownAsync(options.Has("--drop-db"), new Postgres(processes), cancellationToken);
             }
             if (options.Command == "status")
             {
@@ -256,13 +260,17 @@ internal static class Program
         return Postgres.RequireLocalScratchDatabase(db);
     }
 
-    private static async Task<int> DropScratchDatabaseAsync(CliOptions options, Postgres postgres, ConsoleOutput output)
+    private static async Task<int> DropScratchDatabaseAsync(
+        CliOptions options, Postgres postgres, ConsoleOutput output, CancellationToken cancellationToken)
     {
         var db = ValidateDropTarget(options);
         await postgres.RequireRunningAsync();
         if (!await postgres.ExistsAsync(db))
         {
-            output.Result(new { ok = true, db, dropped = false, alreadyMissing = true }, $"{db}: does not exist.");
+            var cleanedQueues = await Floci.DeleteScopedQueuesAsync(db, cancellationToken);
+            output.Result(
+                new { ok = true, db, dropped = false, alreadyMissing = true, deletedQueues = cleanedQueues.Length },
+                $"{db}: does not exist." + (cleanedQueues.Length > 0 ? $" Deleted {cleanedQueues.Length} Floci queue(s)." : ""));
             return 0;
         }
         var marker = await postgres.MarkerAsync(db);
@@ -271,7 +279,70 @@ internal static class Program
             throw new CliException($"{db} does not have the {Postgres.TargetMarker} marker. Refusing to drop it.");
         }
         await postgres.DropDatabaseAsync(db);
-        output.Result(new { ok = true, db, dropped = true }, $"{db}: dropped.");
+        var deletedQueues = await Floci.DeleteScopedQueuesAsync(db, cancellationToken);
+        output.Result(
+            new { ok = true, db, dropped = true, deletedQueues = deletedQueues.Length },
+            $"{db}: dropped." + (deletedQueues.Length > 0 ? $" Deleted {deletedQueues.Length} Floci queue(s)." : ""));
+        return 0;
+    }
+
+    private static async Task<int> PruneAsync(
+        CliOptions options, string toolingRoot, LocalSettings? local, Postgres postgres,
+        ConsoleOutput output, CancellationToken cancellationToken)
+    {
+        var dryRun = options.Has("--dry-run");
+        await postgres.RequireRunningAsync();
+        var databases = await postgres.ListDatabasesAsync();
+
+        var keepTemplates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string? resolvedBackend = null;
+        try
+        {
+            resolvedBackend = ResolveBackend(toolingRoot, options.Value("--backend"), local?.Backend);
+            var hashes = MigrationCache.Hashes(resolvedBackend);
+            keepTemplates.Add(MigrationCache.TemplateName(hashes, skipBr: false));
+            keepTemplates.Add(MigrationCache.TemplateName(hashes, skipBr: true));
+        }
+        catch (CliException)
+        {
+            // Without a resolved backend, keep all template DBs rather than guessing which are active.
+        }
+
+        var staleTemplates = resolvedBackend is null
+            ? Array.Empty<string>()
+            : databases
+                .Where(db => db.StartsWith("emsmart_tpl_", StringComparison.OrdinalIgnoreCase) && !keepTemplates.Contains(db))
+                .ToArray();
+
+        var localQueueUrls = await Floci.ListLocalQueueUrlsAsync(cancellationToken);
+        var orphanedQueueUrls = Floci.FindOrphanedQueueUrls(localQueueUrls, databases);
+
+        if (!dryRun)
+        {
+            foreach (var template in staleTemplates)
+            {
+                await postgres.DropDatabaseAsync(template);
+            }
+            if (orphanedQueueUrls.Length > 0)
+            {
+                await Floci.DeleteQueueUrlsAsync(orphanedQueueUrls, cancellationToken);
+            }
+        }
+
+        var orphanedQueueNames = orphanedQueueUrls.Select(url => url.Split('/')[^1]).ToArray();
+        var verb = dryRun ? "Would prune" : "Pruned";
+        output.Result(
+            new
+            {
+                ok = true,
+                dryRun,
+                staleTemplates,
+                keptTemplates = keepTemplates.Order(StringComparer.Ordinal).ToArray(),
+                orphanedQueues = orphanedQueueNames,
+                prunedTemplateCount = staleTemplates.Length,
+                prunedQueueCount = orphanedQueueNames.Length
+            },
+            $"{verb} {staleTemplates.Length} stale template DB(s) and {orphanedQueueNames.Length} orphaned Floci queue(s).");
         return 0;
     }
 

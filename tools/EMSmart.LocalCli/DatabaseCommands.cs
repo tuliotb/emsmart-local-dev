@@ -28,6 +28,13 @@ internal sealed class DatabaseCommands(string backend, Postgres postgres, Migrat
             ["hashes"] = hashes
         };
 
+        // Build any missing migration bundles outside the Postgres lock so other DB commands are not blocked.
+        var prebuiltBundles = false;
+        if (force || !initialize || !await postgres.ExistsAsync(template))
+        {
+            prebuiltBundles = await TimedAsync("bundles", () => PrepareBundlesAsync(force));
+        }
+
         await using (await LockDatabaseCommandsAsync())
         {
             var exists = await postgres.ExistsAsync(db);
@@ -44,7 +51,7 @@ internal sealed class DatabaseCommands(string backend, Postgres postgres, Migrat
                 if (force || !await postgres.ExistsAsync(template))
                 {
                     var rebuilt = await TimedAsync("template", BuildTemplateAsync);
-                    cacheHit = rebuilt ? "none" : "bundle";
+                    cacheHit = (prebuiltBundles || rebuilt) ? "none" : "bundle";
                 }
                 await TimedAsync("clone", async () =>
                 {
@@ -62,9 +69,9 @@ internal sealed class DatabaseCommands(string backend, Postgres postgres, Migrat
                 {
                     await postgres.MarkAsync(db);
                 }
-                var rebuilt = await TimedAsync("bundles", PrepareBundlesAsync);
+                var rebuilt = await PrepareBundlesAsync(forceRebuild: false);
                 await ApplyBundlesAsync(db);
-                cacheHit = rebuilt ? "none" : "bundle";
+                cacheHit = (prebuiltBundles || rebuilt) ? "none" : "bundle";
             }
 
             report["cacheHit"] = cacheHit;
@@ -98,12 +105,12 @@ internal sealed class DatabaseCommands(string backend, Postgres postgres, Migrat
             }
         }
 
-        async Task<bool> PrepareBundlesAsync()
+        async Task<bool> PrepareBundlesAsync(bool forceRebuild)
         {
             var rebuilt = false;
             foreach (var kind in kinds)
             {
-                rebuilt |= await cache.EnsureAsync(kind, hashes[kind], force);
+                rebuilt |= await cache.EnsureAsync(kind, hashes[kind], forceRebuild, cancellationToken);
             }
             return rebuilt;
         }
@@ -122,7 +129,7 @@ internal sealed class DatabaseCommands(string backend, Postgres postgres, Migrat
 
         async Task<bool> BuildTemplateAsync()
         {
-            var rebuilt = await TimedAsync("bundles", PrepareBundlesAsync);
+            var rebuilt = await PrepareBundlesAsync(forceRebuild: false);
             // Publish the stable name only once the schema is complete.
             var staging = $"{template}_{Guid.NewGuid():N}"[..(template.Length + 9)];
             try

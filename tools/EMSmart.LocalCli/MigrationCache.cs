@@ -80,8 +80,15 @@ internal sealed class MigrationCache(ProcessRunner processes, string backend, st
 
     public bool Ready(string kind, string digest) => BundleReady(BundleDirectory(kind, digest), kind, OperatingSystem.IsWindows());
 
-    public async Task<bool> EnsureAsync(string kind, string digest, bool force)
+    public async Task<bool> EnsureAsync(string kind, string digest, bool force, CancellationToken cancellationToken = default)
     {
+        if (!force && Ready(kind, digest))
+        {
+            return false;
+        }
+
+        Directory.CreateDirectory(_cache);
+        await using var bundleLock = await LockBundleAsync(kind, digest, cancellationToken);
         if (!force && Ready(kind, digest))
         {
             return false;
@@ -148,6 +155,28 @@ internal sealed class MigrationCache(ProcessRunner processes, string backend, st
             if (Directory.Exists(staging))
             {
                 Directory.Delete(staging, recursive: true);
+            }
+        }
+    }
+
+    private async Task<FileStream> LockBundleAsync(string kind, string digest, CancellationToken cancellationToken)
+    {
+        var lockPath = Path.Combine(_cache, $"{kind}-{digest}.lock");
+        var timer = Stopwatch.StartNew();
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (timer.Elapsed < TimeSpan.FromMinutes(10))
+            {
+                await Task.Delay(250, cancellationToken);
+            }
+            catch (IOException)
+            {
+                throw new CliException($"Timed out waiting for another {kind} migration bundle build ({digest}).");
             }
         }
     }

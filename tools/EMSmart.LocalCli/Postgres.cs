@@ -90,6 +90,15 @@ internal sealed class Postgres(ProcessRunner processes)
     public async Task<bool> ExistsAsync(string db) =>
         await QueryAsync(processes, $"SELECT 1 FROM pg_database WHERE datname = {Literal(db)};") == "1";
 
+    public async Task<string[]> ListDatabasesAsync()
+    {
+        var raw = await QueryAsync(processes,
+            "SELECT datname FROM pg_database WHERE datistemplate = false ORDER BY datname;");
+        return string.IsNullOrWhiteSpace(raw)
+            ? []
+            : raw.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    }
+
     public async Task<int> TableCountAsync(string db) =>
         await CountAsync("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public';", db);
 

@@ -27,7 +27,8 @@ Replace `<db>` and `<Name>` before running commands.
 | `e2 down [--drop-db] --json` | Stop all local services, free ports, and optionally drop the scratch DB. |
 | `e2 doctor --db <db> --json` | Check containers, database migrations, running processes, and Seeder freshness. |
 | `e2 db-init --db <db> --json` | Explicitly initialize a scratch database and provision local Floci resources. |
-| `e2 db-drop --db <db> --yes --json` | Drop a `local-v1` scratch database (refuses `emsmart-local`). |
+| `e2 db-drop --db <db> --yes --json` | Drop a `local-v1` scratch database (refuses `emsmart-local`) and delete its scoped Floci queues. |
+| `e2 prune [--dry-run] --json` | Remove stale `emsmart_tpl_*` template databases and orphaned `local-*` Floci queues. |
 | `e2 build api\|worker\|br\|audit\|seeder\|all` | Build the selected target. Add `--with-migrations` when editing migrations. |
 
 ## E2 API, feature flags, and observability notes
