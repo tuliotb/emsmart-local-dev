@@ -227,4 +227,78 @@ public class LocalStackTests
         Assert.True(longFlag.Has("--ignore-case"));
         Assert.Equal("AppConfig", longFlag.Value("--grep"));
     }
+
+    [Fact]
+    public void SelectsSessionDetachingLauncherOnUnix()
+    {
+        var spec = new ServiceSpec("api", ["dotnet", "app.dll"], Path.GetTempPath(), new Dictionary<string, string>(), 5001, null, null);
+
+        var setsid = LocalStack.BuildUnixDetachedStartInfo(spec, "/tmp/api.log", p => p == "/usr/bin/setsid");
+        Assert.Equal("/usr/bin/setsid", setsid.FileName);
+        Assert.Equal(["/bin/sh", "-c", "trap '' HUP; exec \"$@\" > \"$E2_LOG_FILE\" 2>&1 < /dev/null", "_", "dotnet", "app.dll"], setsid.ArgumentList);
+        Assert.Equal("/tmp/api.log", setsid.Environment["E2_LOG_FILE"]);
+
+        var perl = LocalStack.BuildUnixDetachedStartInfo(spec, "/tmp/api.log", p => p == "/usr/bin/perl");
+        Assert.Equal("/usr/bin/perl", perl.FileName);
+        Assert.Contains("--", perl.ArgumentList);
+        Assert.Equal(["dotnet", "app.dll"], perl.ArgumentList.TakeLast(2));
+
+        var sh = LocalStack.BuildUnixDetachedStartInfo(spec, "/tmp/api.log", _ => false);
+        Assert.Equal("/bin/sh", sh.FileName);
+        Assert.Equal(["dotnet", "app.dll"], sh.ArgumentList.TakeLast(2));
+    }
+
+    [Fact]
+    public async Task DetachedProcessRunsInItsOwnProcessGroupOnUnix()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var dir = new TemporaryDirectory();
+        var logPath = Path.Combine(dir.Root, "child.log");
+        var spec = new ServiceSpec(
+            "sleep-test",
+            ["/bin/sh", "-c", "echo detached-ok; sleep 30"],
+            dir.Root,
+            new Dictionary<string, string>(),
+            Port: null,
+            Url: null,
+            HealthUrl: null);
+
+        var pid = LocalStack.StartDetachedProcess(spec, logPath);
+        try
+        {
+            var runner = new ProcessRunner(CancellationToken.None);
+            var deadline = DateTime.UtcNow.AddSeconds(3);
+            int? pgid = null;
+            while (DateTime.UtcNow < deadline)
+            {
+                var ps = await runner.RunAsync(["/bin/ps", "-o", "pgid=", "-p", pid.ToString()], dir.Root, timeoutSeconds: 5);
+                if (ps.Ok && int.TryParse(ps.Output.Trim(), out var parsed) && parsed == pid && File.Exists(logPath) &&
+                    (await File.ReadAllTextAsync(logPath)).Contains("detached-ok", StringComparison.Ordinal))
+                {
+                    pgid = parsed;
+                    break;
+                }
+                await Task.Delay(50);
+            }
+
+            Assert.Equal(pid, pgid);
+        }
+        finally
+        {
+            try
+            {
+                using var proc = System.Diagnostics.Process.GetProcessById(pid);
+                proc.Kill(entireProcessTree: true);
+                proc.WaitForExit(3000);
+            }
+            catch
+            {
+                // Already exited.
+            }
+        }
+    }
 }

@@ -20,7 +20,7 @@ Run `e2` directly from inside any E2 worktree if `development/e2` is on `PATH` (
 | `e2 worker (<queue-id> [--no-build] \| --list) [--json]` | Pre-build and switch `worker-app` to another queue live without restarting `api`, or list valid queue IDs. |
 | `e2 logs [--service api\|worker-app\|all] [--trace-id <id>] [--grep <text>] [-i\|--ignore-case] [--exclude <text>] [--level <lvl>] [--console] [--json]` | Inspect structured, deduplicated Loki logs (auto-scoped to active stack DB & start time; `--all-sessions` for history; `--console` for local stdout/stderr log files). |
 | `e2 traces [--service WebApi] [--grep <text>] [--trace-id <id>] [--all-sessions] [--all-spans] [--json]` | Find Tempo traces (auto-scoped to active session & server spans) or inspect spans (human output prints HTTP status, SQL preview, and exceptions). |
-| `e2 sql --db <db> --query "SELECT ..." --json` | Check rows in a read-only Postgres transaction (common columns: `provider.display_name`, `payor.name`, `encounter.encounter_number`). For rare scratch-DB writes, use `docker exec local-development-db-1 psql -U postgres -d <db> -c "..."`. |
+| `e2 sql --db <db> --query "SELECT ..." --json` | Check rows in a read-only Postgres transaction (inspect columns with `e2 seed-schema` or `information_schema.columns`). For rare scratch-DB writes, use `docker exec local-development-db-1 psql -U postgres -d <db> -c "..."`. |
 | `e2 audit [--entity "Provider Profile" --id <id>] --json` | Check captured Audit Inbox changes (`http://127.0.0.1:5088`). Prints available entity/field/action names if a filter returns 0 rows. Use `--status` to check the consumer. |
 
-Follow [AGENTS.md](../../../AGENTS.md) for safety rules, feature-flag hot reload, and common API routes.
+Follow [AGENTS.md](../../../AGENTS.md) for safety rules and feature-flag hot reload.

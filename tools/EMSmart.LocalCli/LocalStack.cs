@@ -582,7 +582,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
 
     private string LogPathFor(string serviceName) => Path.Combine(_logsDirectory, $"{serviceName}.log");
 
-    private static int StartDetachedProcess(ServiceSpec spec, string logPath)
+    internal static int StartDetachedProcess(ServiceSpec spec, string logPath)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
         if (OperatingSystem.IsWindows())
@@ -590,29 +590,61 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
             return StartDetachedWindows(spec, logPath);
         }
 
-        // POSIX sh redirects fd 1/2 straight to the log file and execs the target in-place,
-        // keeping the exact child PID with zero parent pipe or relay daemon.
-        var startInfo = new ProcessStartInfo("/bin/sh")
+        var startInfo = BuildUnixDetachedStartInfo(spec, logPath);
+        using var process = Process.Start(startInfo)
+            ?? throw new CliException($"Failed to launch '{spec.Name}'.");
+        return process.Id;
+    }
+
+    internal static ProcessStartInfo BuildUnixDetachedStartInfo(ServiceSpec spec, string logPath, Func<string, bool>? fileExists = null)
+    {
+        var exists = fileExists ?? File.Exists;
+        ProcessStartInfo startInfo;
+        if (exists("/usr/bin/setsid"))
         {
-            WorkingDirectory = spec.WorkingDirectory,
-            UseShellExecute = false,
-            RedirectStandardInput = false,
-            RedirectStandardOutput = false,
-            RedirectStandardError = false
-        };
-        startInfo.ArgumentList.Add("-c");
-        startInfo.ArgumentList.Add("trap '' HUP; exec \"$@\" > \"$E2_LOG_FILE\" 2>&1 < /dev/null");
-        startInfo.ArgumentList.Add("_");
+            // Linux: setsid creates a new session and execs in-place (keeping the exact child PID)
+            // so caller process-group teardown cannot kill detached services.
+            startInfo = new ProcessStartInfo("/usr/bin/setsid");
+            startInfo.ArgumentList.Add("/bin/sh");
+            startInfo.ArgumentList.Add("-c");
+            startInfo.ArgumentList.Add("trap '' HUP; exec \"$@\" > \"$E2_LOG_FILE\" 2>&1 < /dev/null");
+            startInfo.ArgumentList.Add("_");
+        }
+        else if (exists("/usr/bin/perl"))
+        {
+            // macOS (no setsid binary by default): POSIX::setsid() detaches from the caller's process
+            // group and redirects fd 0/1/2 before exec'ing the target in-place with the same PID.
+            startInfo = new ProcessStartInfo("/usr/bin/perl");
+            startInfo.ArgumentList.Add("-MPOSIX");
+            startInfo.ArgumentList.Add("-e");
+            startInfo.ArgumentList.Add(
+                "POSIX::setsid(); $SIG{HUP} = 'IGNORE'; " +
+                "open(STDIN, '<', '/dev/null'); " +
+                "open(STDOUT, '>', $ENV{E2_LOG_FILE}) or die $!; " +
+                "open(STDERR, '>&STDOUT') or die $!; " +
+                "exec { $ARGV[0] } @ARGV or die $!;");
+            startInfo.ArgumentList.Add("--");
+        }
+        else
+        {
+            startInfo = new ProcessStartInfo("/bin/sh");
+            startInfo.ArgumentList.Add("-c");
+            startInfo.ArgumentList.Add("trap '' HUP; exec \"$@\" > \"$E2_LOG_FILE\" 2>&1 < /dev/null");
+            startInfo.ArgumentList.Add("_");
+        }
+
+        startInfo.WorkingDirectory = spec.WorkingDirectory;
+        startInfo.UseShellExecute = false;
+        startInfo.RedirectStandardInput = false;
+        startInfo.RedirectStandardOutput = false;
+        startInfo.RedirectStandardError = false;
         foreach (var arg in spec.Command)
         {
             startInfo.ArgumentList.Add(arg);
         }
         AppEnvironment.Apply(startInfo, spec.Environment);
         startInfo.Environment["E2_LOG_FILE"] = logPath;
-
-        using var process = Process.Start(startInfo)
-            ?? throw new CliException($"Failed to launch '{spec.Name}'.");
-        return process.Id;
+        return startInfo;
     }
 
     private static int StartDetachedWindows(ServiceSpec spec, string logPath)
