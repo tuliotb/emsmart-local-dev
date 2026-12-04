@@ -38,9 +38,21 @@ Use `.\development\e2.cmd` in PowerShell or CMD. Add `--dry-run` to the seed com
 }
 ```
 
-Keep `key` at most 22 characters. `upsert` reuses existing encounters with the same seed identity. `--mode reset-scenario --yes` removes encounters belonging to the spec and seeds replacements. Shared lookup data is reused. Use `entities` for extra EF model rows and `linkTo` to attach them to encounters or earlier rows. Supply a mapped unique key or a name for generic rows you expect to reuse. E2 has no note pin field. `isPinned` records a `seed-note-pin-<id>` encounter tag.
+Keep `key` at most 22 characters. When seeding encounters, the full seed identity `SEED-SPEC-<key>:<encounterKey>` must be at most 32 characters total (`key` + `encounterKey` <= 21 chars). `upsert` reuses existing encounters with the same seed identity. `--mode reset-scenario --yes` removes encounters belonging to the spec and seeds replacements. Shared lookup data is reused. Use `entities` for extra EF model rows and `linkTo` (either a string key like `"provider"`, or a map like `{ "CreditTypeId": "ct1" }`) to attach them to encounters or earlier rows:
 
-JSON reports contain numeric IDs under `entities`, encounter upsert counts under `inserted` and `reused`, and EF insert counts by entity type under `created`. Dry-run IDs are provisional. Set `EMSEEDER_API_URL` or `EMSEEDER_UI_URL` when using custom local endpoints.
+```json
+{
+  "key": "extra-rows",
+  "entities": [
+    { "key": "cat1", "type": "DenialCategory", "values": { "Name": "Test Category", "IsEnabled": true } },
+    { "key": "dc1", "type": "DenialCode", "linkTo": { "DenialCategoryId": "cat1" }, "values": { "Code": "CO45", "Description": "Contractual", "IsEnabled": true } }
+  ]
+}
+```
+
+Supply a mapped unique key or a name for generic rows you expect to reuse. E2 has no note pin field. `isPinned` records a `seed-note-pin-<id>` encounter tag.
+
+JSON reports contain `succeeded`, `persisted`, numeric IDs and URLs under `entities` (including `entities.createdIds` grouped by entity type), encounter upsert counts under `inserted` and `reused`, and EF insert counts by entity type under `created`. Dry-run IDs are provisional. Set `EMSEEDER_API_URL` or `EMSEEDER_UI_URL` when using custom local endpoints.
 
 For the direct `dotnet` commands below, set the `EmsmartBackendRoot` environment variable to the absolute backend path or pass `-p:EmsmartBackendRoot=/path/to/backend` to builds and tests. The `e2` commands already pass the selected backend path. With `-p:SkipMigrations=true`, the target must have EF migration history. A dry run uses the existing schema and rolls back the fixture transaction.
 
@@ -120,23 +132,6 @@ dotnet run --project tools/EMSmart.Seeder -- run \
 
 That is the complete setup loop. The Seeder displays the target database, applies pending migrations, executes the scenario, and prints the generated encounter keys and report path.
 
-### Use the local web launcher
-
-Start the localhost-only UI:
-
-```bash
-dotnet run --project tools/EMSmart.Seeder -- ui --port 5111
-```
-
-Open `http://127.0.0.1:5111`, paste the marked local database connection string, choose a scenario, set the faker seed and declared parameters, then select **Run migrations + seed**. The timing panel reports:
-
-- Live browser elapsed time
-- EF Core migration time
-- Scenario seeding time
-- Total server time
-
-The web launcher uses the same database guard, connected safety-marker check, parameter validator, destructive-mode approval, and `SeedScenarioRunner` as the CLI. It binds only to `127.0.0.1`, accepts run requests only from its exact origin with a per-process CSRF token, and does not start WebApi or other application infrastructure.
-
 <details>
 <summary><strong>Check your understanding: why does a new database need a marker?</strong></summary>
 
@@ -158,20 +153,13 @@ dotnet run --project tools/EMSmart.Seeder -- run \
 
 Use the same seed again to reproduce or reuse the same deterministic data.
 
-### Seed a known workflow from a checked-in recipe
+### Run a user-supplied recipe file
 
-Recipes capture reviewed defaults so engineers do not need to remember every parameter:
-
-```bash
-dotnet run --project tools/EMSmart.Seeder -- run \
-  --recipe tools/EMSmart.Seeder/Recipes/workflows/credit-posting-default.json
-```
-
-Override only what is different for the current task:
+You can save scenario parameters into your own JSON recipe file and override fields on the CLI:
 
 ```bash
 dotnet run --project tools/EMSmart.Seeder -- run \
-  --recipe tools/EMSmart.Seeder/Recipes/workflows/credit-posting-default.json \
+  --recipe ./my-recipe.json \
   --param:encounterCount=5
 ```
 
@@ -179,7 +167,7 @@ dotnet run --project tools/EMSmart.Seeder -- run \
 
 ```bash
 dotnet run --project tools/EMSmart.Seeder -- run \
-  --scenario encounter-advancement \
+  --scenario realistic-population \
   --mode reset-scenario
 ```
 
@@ -197,7 +185,7 @@ To recreate the local Docker database, apply the E2 and Billing Rules migrations
 dotnet run --project tools/EMSmart.Seeder -- rebuild
 ```
 
-These commands require confirmation and only accept the marked local Docker Postgres instance on port 5433. Rebuild disconnects local database clients before replacing the database. Add `--yes` for dashboard or other non-interactive use.
+These commands require confirmation and only accept the marked local Docker Postgres instance on port 5433. Rebuild disconnects local database clients before replacing the database. Add `--yes` for non-interactive use.
 
 There is no whole-database wipe command.
 
@@ -209,7 +197,7 @@ dotnet publish tools/EMSmart.Seeder/EMSmart.Seeder.csproj \
 
 ./artifacts/emsmart-seeder/EMSmart.Seeder list
 ./artifacts/emsmart-seeder/EMSmart.Seeder run \
-  --scenario post-track-change-rule \
+  --scenario realistic-population \
   --mode upsert \
   --seed 12345
 ```
@@ -218,19 +206,12 @@ Curated reference data is included in the publish output. Raw `stage-current` ex
 
 ## Available scenarios
 
-Run `list` for the current catalog and `describe <name>` for the exact parameters and supported modes of a scenario.
+Run `list` for the current catalog and `describe <name>` for the exact parameters and supported modes of a scenario. For custom entities or targeted PR tests, prefer declarative fixtures (`--spec` / `--spec-file`) over built-in scenarios.
 
 | Scenario | Best used for |
 | --- | --- |
-| `basic` | Shared reference data such as payors, providers, diagnoses, charges, tracks, and steps. |
-| `realistic-population` | General local development with coherent patients, coverages, charges, diagnoses, and workflow state. |
-| `billing-rules` (`billing-baseline`) | Post-approval, post-creation, and post-eligibility Billing Rules development. |
-| `post-track-change-rule` | Post-track-change Billing Rules behavior. |
-| `medicare-payor-state-rule` (`payor-state`) | Medicare payor/provider state mismatch rules. |
-| `hcpcs-et-rule` | HCPCS ET rule behavior. |
-| `bls-als-rule` | BLS/ALS level-of-service rules. |
-| `credit-posting` | Posted charges and partial-credit workflows. |
-| `encounter-advancement` | Deterministic track and step advancement workflows. |
+| `basic` | Shared reference data (payors, diagnoses, charges, tracks, steps, etc.; does not seed providers or patients). |
+| `realistic-population` | General local development with coherent providers, patients, coverages, charges, diagnoses, and workflow state. |
 
 ## How it works
 
@@ -330,7 +311,7 @@ Use `upsert` while iterating on a feature. Deterministic scenarios reuse scenari
 
 ```bash
 dotnet run --project tools/EMSmart.Seeder -- run \
-  --scenario credit-posting \
+  --scenario realistic-population \
   --mode upsert \
   --seed 34567
 ```

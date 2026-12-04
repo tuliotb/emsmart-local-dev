@@ -27,7 +27,7 @@ public sealed class SeedScenarioRegistry
 
         Register(
             "basic",
-            "Basic reference data (payors, providers, diagnoses, charges, tracks, etc.).",
+            "Basic reference data (payors, diagnoses, charges, tracks, steps, etc.; does not seed providers or patients).",
             Array.Empty<SeedParameterDefinition>(),
             new[] { "Upsert", "Append" },
             ctx => new BasicDataScenario(ctx));

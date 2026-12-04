@@ -12,19 +12,31 @@ public class ProviderBuilder : EntityBuilderBase<Provider>
 
     public override Provider BuildDefault()
     {
-        var companyName = _faker.Company.CompanyName();
+        var companyName = Truncate(_faker.Company.CompanyName(), 55);
+        var state = _faker.Random.Enum(UsStateCode.None);
+        var street = Truncate(_faker.Address.StreetAddress(), 55);
+        var city = Truncate(_faker.Address.City(), 30);
+        var zip = _faker.Address.ZipCode("#####");
+        var county = Truncate(_faker.Address.County(), 128);
 
         return new Provider
         {
             LegalName = companyName,
             DisplayName = companyName,
-            DoingBusinessAsName = companyName + " EMS",
-            Status = _faker.Random.Enum<ProviderStatus>(),
-            PhysicalAddress1 = _faker.Address.StreetAddress(),
-            PhysicalCity = _faker.Address.City(),
-            PhysicalState = _faker.Random.Enum(UsStateCode.None),
-            PhysicalZipCode = _faker.Address.ZipCode(),
-            PhysicalCounty = _faker.Address.County(),
+            DoingBusinessAsName = Truncate(companyName + " EMS", 60),
+            Status = ProviderStatus.Active,
+            PhysicalAddress1 = street,
+            PhysicalCity = city,
+            PhysicalState = state,
+            PhysicalZipCode = zip,
+            PhysicalCounty = county,
+            RemittanceAddress1 = street,
+            RemittanceCity = city,
+            RemittanceState = state,
+            RemittanceZipCode = zip,
+            RemittanceCounty = county,
+            AccountManager = Truncate(_faker.Name.FullName(), 128),
+            BillingMethod = ProviderBillingMethod.Method_II,
             Phone1 = _faker.GeneratePhoneNumber(),
             Email = _faker.Internet.Email(),
             FederalTaxId = _faker.GenerateFederalTaxId(),
@@ -33,7 +45,7 @@ public class ProviderBuilder : EntityBuilderBase<Provider>
             FirstDateOfService = _faker.Date.Past(10).SetKindUnspecified(),
             LastDateOfService = _faker.Date.Future(10).SetKindUnspecified(),
             FiscalYearStart = _faker.Date.Past(1).SetKindUnspecified(),
-            IsInCollections = _faker.Random.Bool(),
+            IsInCollections = false,
             IsInDebtSetoff = false,
             IsInWageGarnishment = false,
             IsEligibilityCheckEnabled = true,
@@ -53,6 +65,9 @@ public class ProviderBuilder : EntityBuilderBase<Provider>
             ClearinghouseId = _context.GetRandom<Clearinghouse>()?.Id,
         };
     }
+
+    private static string Truncate(string value, int maxLength) =>
+        value.Length <= maxLength ? value : value[..maxLength].TrimEnd();
 
     public ProviderBuilder WithLegalName(string legalName)
     {

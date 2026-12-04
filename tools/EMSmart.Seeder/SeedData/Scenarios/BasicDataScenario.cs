@@ -56,6 +56,7 @@ public class BasicDataScenario : ScenarioBase, ISeedScenario
         await CreateWellKnownResponseTypes();
         await CreateWellKnownLevelsOfService();
         await CreateWellKnownTracks();
+        await EnsureTrackStepConfigurations();
         await BasicDataHelper.RegisterExistingReferenceData(_context, _cancellationToken);
     }
 
@@ -211,6 +212,46 @@ public class BasicDataScenario : ScenarioBase, ISeedScenario
         );
 
         Console.WriteLine("    ✓ Created 2 well-known tracks");
+    }
+
+    private async Task EnsureTrackStepConfigurations()
+    {
+        if (await _context.DbContext.TrackStepConfigurations.AnyAsync(_cancellationToken))
+        {
+            return;
+        }
+
+        var tracks = await _context.DbContext.Tracks.OrderBy(t => t.Id).ToListAsync(_cancellationToken);
+        var steps = await _context.DbContext.Steps.OrderBy(s => s.Id).Take(3).ToListAsync(_cancellationToken);
+        if (tracks.Count == 0 || steps.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var track in tracks)
+        {
+            for (short order = 1; order <= steps.Count; order++)
+            {
+                var config = new TrackStepConfiguration
+                {
+                    TrackId = track.Id,
+                    StepId = steps[order - 1].Id,
+                    Order = order,
+                    AfterNumberOfDays = 0,
+                    IsAgingReset = false,
+                    IsSetInCollections = false,
+                    IsSetInWageGarnishment = false,
+                    IsSetInDebtSetOff = false,
+                    IsEncounterForSubmissionTypeQueued = false,
+                    IsInterestChargeAdded = false
+                };
+                _context.DbContext.TrackStepConfigurations.Add(config);
+                _context.Register(config);
+            }
+        }
+
+        await _context.DbContext.SaveChangesAsync(_cancellationToken);
+        Console.WriteLine($"    ✓ Linked {steps.Count} steps to {tracks.Count} tracks");
     }
 
     // ===== ISeedScenario implementation =====

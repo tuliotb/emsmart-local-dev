@@ -5,7 +5,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace EMSmart.Seeder.Reporting;
 
-public sealed record SeededEntities(int? ProviderId, int? PayorId, int? PatientId, IReadOnlyList<SeededEncounter> Encounters);
+public sealed record SeededEntities(int? ProviderId, int? PayorId, int? PatientId, IReadOnlyList<SeededEncounter> Encounters,
+    IReadOnlyDictionary<string, IReadOnlyList<int>>? CreatedIds = null);
 
 public sealed record SeededEncounter(int Id, string? EncounterNumber, string? Status,
     int? ProviderId, int? PatientId, int? PrimaryPayorId, string? LevelOfService,
@@ -91,10 +92,32 @@ internal sealed class SeedRunDetails(DbContext db) : IDisposable
                 row.PatientId is int patientId ? $"{uiBase}/rcm-processing/patient/{patientId}?encounterId={row.Id}" : null, urls);
         }).ToArray();
         var first = details.FirstOrDefault();
+        var createdIds = new Dictionary<string, IReadOnlyList<int>>(StringComparer.Ordinal);
+        foreach (var group in _inserted.GroupBy(row => row.GetType().Name))
+        {
+            var groupIds = group
+                .Select(ExtractIntId)
+                .Where(id => id is > 0)
+                .Select(id => id!.Value)
+                .Distinct()
+                .Order()
+                .ToArray();
+            if (groupIds.Length > 0)
+            {
+                createdIds[group.Key] = groupIds;
+            }
+        }
         return new SeededEntities(
             first?.ProviderId ?? _inserted.OfType<Provider>().FirstOrDefault()?.Id,
             first?.PrimaryPayorId ?? _inserted.OfType<Payor>().FirstOrDefault()?.Id,
-            first?.PatientId ?? _inserted.OfType<Patient>().FirstOrDefault()?.Id, details);
+            first?.PatientId ?? _inserted.OfType<Patient>().FirstOrDefault()?.Id, details,
+            createdIds.Count > 0 ? createdIds : null);
+    }
+
+    private static int? ExtractIntId(object entity)
+    {
+        var prop = entity.GetType().GetProperty("Id");
+        return prop?.PropertyType == typeof(int) && prop.GetValue(entity) is int id ? id : null;
     }
 
     public void Dispose()
