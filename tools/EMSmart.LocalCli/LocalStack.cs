@@ -8,7 +8,8 @@ namespace EMSmart.LocalCli;
 
 internal sealed record ServiceRecord(string Name, int Pid, string? Url, string? HealthUrl, string LogPath, string? QueueId = null);
 
-internal sealed record StackState(string Backend, string Db, DateTimeOffset StartedAt, ServiceRecord[] Services, bool PublishAuditLogs = true);
+internal sealed record StackState(string Backend, string Db, DateTimeOffset StartedAt, ServiceRecord[] Services,
+    bool PublishAuditLogs = true, Dictionary<string, string>? EnvOverrides = null);
 
 internal sealed record ServiceSpec(string Name, string[] Command, string WorkingDirectory, IReadOnlyDictionary<string, string> Environment,
     int? Port, string? Url, string? HealthUrl, string? QueueId = null);
@@ -80,6 +81,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
                 : null;
         var includeBr = (options.Has("--with-billing-rules") || options.Has("--full")) && !options.Has("--no-billing-rules");
         var frontendPath = ResolveFrontendPath(options, toolingRoot, backend, local);
+        var envOverrides = CliOptions.ParseEnvironmentOverrides(options);
 
         var specs = new List<ServiceSpec>();
         if (includeAudit)
@@ -99,7 +101,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
             "api",
             ["dotnet", ApiDll(backend)],
             apiDir,
-            AppEnvironment.BuildAppEnvironment("api", backend, apiDir, db, AppEnvironment.ApiPort, includeAudit),
+            AppEnvironment.BuildAppEnvironment("api", backend, apiDir, db, AppEnvironment.ApiPort, includeAudit, overrides: envOverrides),
             AppEnvironment.ApiPort,
             ApiUrl,
             $"{ApiUrl}/_health/ready"));
@@ -112,7 +114,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
                 "worker-app",
                 ["dotnet", WorkerDll(backend)],
                 workerDir,
-                AppEnvironment.BuildAppEnvironment("worker-app", backend, workerDir, db, port: null, includeAudit, workerQueue),
+                AppEnvironment.BuildAppEnvironment("worker-app", backend, workerDir, db, port: null, includeAudit, workerQueue, envOverrides),
                 Port: null,
                 Url: null,
                 HealthUrl: null,
@@ -126,7 +128,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
                 "billing-rules-worker",
                 ["dotnet", BillingRulesDll(backend)],
                 brDir,
-                AppEnvironment.BuildAppEnvironment("billing-rules-worker", backend, brDir, db, AppEnvironment.BillingRulesPort, includeAudit),
+                AppEnvironment.BuildAppEnvironment("billing-rules-worker", backend, brDir, db, AppEnvironment.BillingRulesPort, includeAudit, overrides: envOverrides),
                 AppEnvironment.BillingRulesPort,
                 BillingRulesUrl,
                 $"{BillingRulesUrl}/_health/ready"));
@@ -155,12 +157,16 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
     public async Task<int> UpAsync(CliOptions options, string backend, string toolingRoot, Program.LocalSettings? local,
         Postgres postgres, DatabaseCommands database, DotnetProjects projects, CancellationToken cancellationToken)
     {
+        var totalTimer = Stopwatch.StartNew();
         var db = options.Database;
+        var envOverrides = CliOptions.ParseEnvironmentOverrides(options);
         await EnsureContainersRunningAsync(toolingRoot, postgres, cancellationToken);
-        await EnsureDatabaseInitializedAsync(options, db, postgres, database);
+        var dbInitSeconds = await EnsureDatabaseInitializedAsync(options, db, postgres, database);
 
         var specs = PlanServices(options, backend, toolingRoot, db, local);
+        var buildTimer = Stopwatch.StartNew();
         await projects.PreBuildForUpAsync(options, specs.Select(s => s.Name).ToArray());
+        var buildSeconds = Program.Seconds(buildTimer);
 
         foreach (var spec in specs.Where(s => s.Command[0] == "dotnet"))
         {
@@ -174,9 +180,9 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         var ports = specs.Where(s => s.Port is int).Select(s => s.Port!.Value).ToArray();
         if (options.Has("--detach"))
         {
-            return await UpDetachedAsync(options, backend, db, specs, ports, cancellationToken);
+            return await UpDetachedAsync(options, backend, db, specs, ports, envOverrides, totalTimer, dbInitSeconds, buildSeconds, cancellationToken);
         }
-        return await UpForegroundAsync(options, backend, db, specs, ports, cancellationToken);
+        return await UpForegroundAsync(options, backend, db, specs, ports, envOverrides, cancellationToken);
     }
 
     private async Task EnsureContainersRunningAsync(string toolingRoot, Postgres postgres, CancellationToken cancellationToken)
@@ -214,21 +220,26 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         throw new CliException("Postgres container started but did not become ready within 30s.");
     }
 
-    private async Task EnsureDatabaseInitializedAsync(CliOptions options, string db, Postgres postgres, DatabaseCommands database)
+    private async Task<double> EnsureDatabaseInitializedAsync(CliOptions options, string db, Postgres postgres, DatabaseCommands database)
     {
         if (await postgres.ExistsAsync(db) && await postgres.HasTablesAsync(db))
         {
-            return;
+            return 0;
         }
         Postgres.RequireLocalScratchDatabase(db);
+        var timer = Stopwatch.StartNew();
         output.Info($"Database '{db}' does not exist yet; running db-init...");
         var initOptions = CliOptions.Parse(["db-init", "--db", db]);
         var quietOutput = new ConsoleOutput(json: false, TextWriter.Null, Console.Error);
         var initRunner = new DatabaseCommands(database.Backend, postgres, database.Cache, database.Floci, quietOutput, CancellationToken.None);
         await initRunner.RunAsync(initOptions);
+        var elapsed = Program.Seconds(timer);
+        output.Info($"Database '{db}' ready in {elapsed}s.");
+        return elapsed;
     }
 
     private async Task<int> UpDetachedAsync(CliOptions options, string backend, string db, ServiceSpec[] specs, int[] ports,
+        Dictionary<string, string> envOverrides, Stopwatch totalTimer, double dbInitSeconds, double buildSeconds,
         CancellationToken cancellationToken)
     {
         using var stackLock = Lock();
@@ -239,6 +250,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         var timer = Stopwatch.StartNew();
         var started = new List<ServiceRecord>();
         var publishAudit = specs.Any(s => s.Name == "audit-inbox");
+        var storedOverrides = envOverrides.Count > 0 ? envOverrides : null;
         try
         {
             foreach (var spec in specs)
@@ -248,7 +260,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
                 started.Add(new ServiceRecord(spec.Name, pid, spec.Url, spec.HealthUrl, logPath, spec.QueueId));
             }
 
-            var state = new StackState(Path.GetFullPath(backend), db, DateTimeOffset.UtcNow, [.. started], publishAudit);
+            var state = new StackState(Path.GetFullPath(backend), db, DateTimeOffset.UtcNow, [.. started], publishAudit, storedOverrides);
             WriteState(state);
 
             var timeout = TimeSpan.FromSeconds(options.WaitTimeoutSeconds);
@@ -272,12 +284,17 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         }
 
         var readySeconds = Program.Seconds(timer);
+        var totalSeconds = Program.Seconds(totalTimer);
         var api = started.First(s => s.Name == "api");
         var worker = started.FirstOrDefault(s => s.Name == "worker-app");
         var audit = started.FirstOrDefault(s => s.Name == "audit-inbox");
-        var summary = $"API ready at {api.Url} in {readySeconds}s (db={db}" +
+        var timing = totalSeconds > readySeconds + 0.5
+            ? $"ready {readySeconds}s, total {totalSeconds}s"
+            : $"in {readySeconds}s";
+        var summary = $"API ready at {api.Url} ({timing}, db={db}" +
             (worker is not null ? $", worker={worker.QueueId}" : "") +
             (audit is not null ? $", audit={audit.Url}" : "") +
+            (storedOverrides is not null ? $", overrides={storedOverrides.Count}" : "") +
             ").";
         output.Result(new
         {
@@ -288,13 +305,17 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
             backend = Path.GetFullPath(backend),
             workerQueue = worker?.QueueId,
             readySeconds,
+            totalSeconds,
+            dbInitSeconds,
+            buildSeconds,
+            envOverrides = storedOverrides,
             services = started.Select(s => new { s.Name, s.Pid, s.Url, s.QueueId, s.LogPath })
         }, summary);
         return 0;
     }
 
     private async Task<int> UpForegroundAsync(CliOptions options, string backend, string db, ServiceSpec[] specs, int[] ports,
-        CancellationToken cancellationToken)
+        Dictionary<string, string> envOverrides, CancellationToken cancellationToken)
     {
         using (var stackLock = Lock())
         {
@@ -305,6 +326,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
 
         var children = new List<(ServiceRecord Record, Process Process, StreamWriter Log)>();
         var publishAudit = specs.Any(s => s.Name == "audit-inbox");
+        var storedOverrides = envOverrides.Count > 0 ? envOverrides : null;
         var writeLock = new object();
         try
         {
@@ -324,7 +346,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
             }
 
             var records = children.Select(c => c.Record).ToArray();
-            WriteState(new StackState(Path.GetFullPath(backend), db, DateTimeOffset.UtcNow, records, publishAudit));
+            WriteState(new StackState(Path.GetFullPath(backend), db, DateTimeOffset.UtcNow, records, publishAudit, storedOverrides));
 
             var timeout = TimeSpan.FromSeconds(options.WaitTimeoutSeconds);
             foreach (var record in records)
@@ -432,6 +454,10 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
 
         var items = new List<object>();
         var lines = new List<string> { $"db: {state.Db}  backend: {state.Backend}  started: {state.StartedAt:HH:mm:ss}Z" };
+        if (state.EnvOverrides is { Count: > 0 })
+        {
+            lines.Add("overrides: " + string.Join(", ", state.EnvOverrides.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => $"{p.Key}={p.Value}")));
+        }
         using var http = CreateHealthClient(TimeSpan.FromSeconds(2));
         foreach (var service in state.Services)
         {
@@ -445,12 +471,12 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         }
 
         var running = state.Services.Any(s => IsProcessAlive(s.Pid));
-        output.Result(new { ok = true, running, db = state.Db, backend = state.Backend, startedAt = state.StartedAt, services = items },
+        output.Result(new { ok = true, running, db = state.Db, backend = state.Backend, startedAt = state.StartedAt, envOverrides = state.EnvOverrides, services = items },
             string.Join(Environment.NewLine, lines));
         return 0;
     }
 
-    public async Task<int> SwitchWorkerQueueAsync(string queueId, DotnetProjects? projects, CancellationToken cancellationToken)
+    public async Task<int> SwitchWorkerQueueAsync(string queueId, DotnetProjects? projects, bool noBuild, CancellationToken cancellationToken)
     {
         using var stackLock = Lock();
         var state = ReadState() ?? throw new CliException("No local stack is running. Start one first with e2 up --detach.");
@@ -464,19 +490,13 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         }
 
         var dll = WorkerDll(state.Backend);
-        if (!File.Exists(dll) && projects is not null)
+        if (projects is not null && (!noBuild || !File.Exists(dll)))
         {
-            output.Info("Building worker (SkipMigrations=true)...");
-            var buildOptions = CliOptions.Parse(["build", "worker", "--backend", state.Backend]);
-            var buildExit = await projects.BuildAsync(buildOptions);
-            if (buildExit != 0)
-            {
-                throw new CliException("WorkerApp build failed.");
-            }
+            await projects.PreBuildForUpAsync(CliOptions.Parse(["up"]), ["worker-app"]);
         }
         if (!File.Exists(dll))
         {
-            throw new CliException($"Missing built assembly '{dll}'. Run e2 build worker first.");
+            throw new CliException($"Missing built assembly '{dll}'. Run e2 build worker or omit --no-build.");
         }
 
         var workerDir = Path.Combine(state.Backend, "src", "WorkerApp");
@@ -484,7 +504,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
             "worker-app",
             ["dotnet", dll],
             workerDir,
-            AppEnvironment.BuildAppEnvironment("worker-app", state.Backend, workerDir, state.Db, port: null, state.PublishAuditLogs, queueId),
+            AppEnvironment.BuildAppEnvironment("worker-app", state.Backend, workerDir, state.Db, port: null, state.PublishAuditLogs, queueId, state.EnvOverrides),
             Port: null,
             Url: null,
             HealthUrl: null,

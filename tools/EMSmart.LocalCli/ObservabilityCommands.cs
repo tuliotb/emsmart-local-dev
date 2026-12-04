@@ -45,7 +45,7 @@ internal static class ObservabilityCommands
     }
 
     internal static string BuildLogQuery(string service, string? grep, string? level,
-        string? db = null, string? traceId = null, string? exclude = null)
+        string? db = null, string? traceId = null, string? exclude = null, bool ignoreCase = false)
     {
         var labels = new List<string>
         {
@@ -64,7 +64,9 @@ internal static class ObservabilityCommands
         }
         if (grep is not null)
         {
-            query += " |= " + QuoteLogQl(grep);
+            query += ignoreCase
+                ? " |~ " + QuoteLogQl("(?i)" + Regex.Escape(grep))
+                : " |= " + QuoteLogQl(grep);
         }
         if (exclude is not null)
         {
@@ -262,7 +264,8 @@ internal static class ObservabilityCommands
         var limit = options.IntegerOption("--limit", 100);
         // Fetch extra entries so duplicate sink lines and truncation detection stay accurate.
         var fetchLimit = Math.Min(Math.Max(limit * 2 + 1, limit + 1), 5000);
-        var query = BuildLogQuery(service, options.Value("--grep"), options.Value("--level"), db, traceId, options.Value("--exclude"));
+        var query = BuildLogQuery(service, options.Value("--grep"), options.Value("--level"), db, traceId,
+            options.Value("--exclude"), options.Has("--ignore-case"));
         var url = WithQuery(LokiUrl, ("query", query), ("start", UnixNanoseconds(start)), ("end", UnixNanoseconds(end)),
             ("direction", "backward"), ("limit", Invariant(fetchLimit)));
         using var response = await GetJsonAsync(url, "Loki", ContainerHint, cancellationToken);
@@ -277,11 +280,12 @@ internal static class ObservabilityCommands
         return 0;
     }
 
-    internal static TraceSummary[] ReadTraceSearch(JsonElement payload, string? service, int minMs, int limit) =>
+    internal static TraceSummary[] ReadTraceSearch(JsonElement payload, string? service, int minMs, int limit, string? grep = null) =>
         Items(payload, "traces")
             .Where(trace => Text(trace, "traceID").Length > 0 && Number(trace, "durationMs") >= minMs &&
                 (string.IsNullOrEmpty(service) || Text(trace, "rootServiceName").Contains(service, StringComparison.OrdinalIgnoreCase) ||
-                    Text(trace, "serviceName").Contains(service, StringComparison.OrdinalIgnoreCase)))
+                    Text(trace, "serviceName").Contains(service, StringComparison.OrdinalIgnoreCase)) &&
+                (string.IsNullOrEmpty(grep) || Text(trace, "rootTraceName").Contains(grep, StringComparison.OrdinalIgnoreCase)))
             .OrderByDescending(trace => Number(trace, "startTimeUnixNano"))
             .Take(limit)
             .Select(trace => new TraceSummary(Text(trace, "traceID"), Text(trace, "rootServiceName"), Text(trace, "rootTraceName"),
@@ -359,6 +363,36 @@ internal static class ObservabilityCommands
         return null;
     }
 
+    internal static string FormatTraceSpan(TraceSpan span)
+    {
+        var details = new List<string>();
+        var httpStatus = span.Attributes.GetValueOrDefault("http.response.status_code")
+            ?? span.Attributes.GetValueOrDefault("http.status_code");
+        if (httpStatus is not null)
+        {
+            details.Add($"HTTP {httpStatus}");
+        }
+        var sql = span.Attributes.GetValueOrDefault("db.statement") as string
+            ?? span.Attributes.GetValueOrDefault("db.query.text") as string;
+        if (!string.IsNullOrWhiteSpace(sql))
+        {
+            var compactSql = Regex.Replace(sql.Trim(), @"\s+", " ");
+            details.Add("SQL: " + Shorten(compactSql, 160));
+        }
+        var exceptionType = span.Attributes.GetValueOrDefault("exception.type") as string;
+        var exceptionMessage = span.Attributes.GetValueOrDefault("exception.message") as string;
+        if (!string.IsNullOrWhiteSpace(exceptionType) || !string.IsNullOrWhiteSpace(exceptionMessage))
+        {
+            var err = string.IsNullOrWhiteSpace(exceptionType) ? exceptionMessage!
+                : string.IsNullOrWhiteSpace(exceptionMessage) ? exceptionType
+                : $"{exceptionType}: {exceptionMessage}";
+            details.Add("ERR: " + Shorten(Regex.Replace(err.Trim(), @"\s+", " "), 120));
+        }
+        var suffix = details.Count == 0 ? "" : " " + string.Join(" | ", details);
+        return FormattableString.Invariant(
+            $"{span.DurationMs,9:0.###} ms [{span.Service}] {span.Name} {span.StatusCode}{suffix}");
+    }
+
     private static async Task<int> TracesAsync(CliOptions options, ConsoleOutput output, CancellationToken cancellationToken)
     {
         var traceId = options.Value("--trace-id");
@@ -371,21 +405,49 @@ internal static class ObservabilityCommands
             using var response = await GetJsonAsync($"{TempoUrl}/api/traces/{traceId}", "Grafana/Tempo", ContainerHint, cancellationToken);
             var spans = ReadTraceSpans(response.RootElement);
             output.Result(new { ok = true, traceId, spanCount = spans.Length, spans },
-                FormatLines(spans.Select(span => FormattableString.Invariant(
-                    $"{span.DurationMs,9:0.###} ms [{span.Service}] {span.Name} {span.StatusCode}")), "No spans found."));
+                FormatLines(spans.Select(FormatTraceSpan), "No spans found."));
             return 0;
         }
 
-        var (start, end) = TimeWindow(options.Value("--since") ?? "10m");
+        var allSessions = options.Has("--all-sessions");
+        var runningStack = allSessions ? null : LocalStack.TryReadRunningState(LocalStack.StateDirectory());
+        var explicitSince = options.Value("--since");
+        string since;
+        DateTimeOffset start;
+        DateTimeOffset end;
+        if (explicitSince is not null)
+        {
+            since = explicitSince;
+            (start, end) = TimeWindow(since);
+        }
+        else if (runningStack is not null)
+        {
+            since = "session";
+            start = runningStack.StartedAt.AddSeconds(-2);
+            end = DateTimeOffset.UtcNow;
+        }
+        else
+        {
+            since = "10m";
+            (start, end) = TimeWindow(since);
+        }
+
         var limit = options.IntegerOption("--limit", 50);
         var minMs = options.IntegerOption("--min-ms", 0, minimum: 0);
-        // Match all spans so Tempo returns their count, but only request one sample per trace.
+        var grep = options.Value("--grep");
+        var service = options.Value("--service");
+        var serverOnly = !options.Has("--all-spans");
+        var fetchLimit = string.IsNullOrEmpty(grep) && string.IsNullOrEmpty(service)
+            ? limit
+            : Math.Min(Math.Max(limit * 4, 200), 1000);
+        // Filter to server spans by default to avoid flooding results with 1-span outgoing HTTP client roots (e.g. Floci/Loki).
+        var traceQuery = serverOnly ? "{ kind = server }" : "{ true }";
         var url = WithQuery(TempoUrl + "/api/search", ("start", Invariant(start.ToUnixTimeSeconds())),
-            ("end", Invariant(end.ToUnixTimeSeconds() + 1)), ("limit", Invariant(limit)),
-            ("q", "{ true }"), ("spss", "1"), ("minDuration", minMs == 0 ? null : Invariant(minMs) + "ms"));
+            ("end", Invariant(end.ToUnixTimeSeconds() + 1)), ("limit", Invariant(fetchLimit)),
+            ("q", traceQuery), ("spss", "1"), ("minDuration", minMs == 0 ? null : Invariant(minMs) + "ms"));
         using var search = await GetJsonAsync(url, "Grafana/Tempo", ContainerHint, cancellationToken);
-        var traces = ReadTraceSearch(search.RootElement, options.Value("--service"), minMs, limit);
-        output.Result(new { ok = true, count = traces.Length, traces },
+        var traces = ReadTraceSearch(search.RootElement, service, minMs, limit, grep);
+        output.Result(new { ok = true, since, serverOnly, grep, count = traces.Length, traces },
             FormatLines(traces.Select(trace =>
                 $"{trace.TraceId} {trace.DurationMs,7} ms [{trace.RootServiceName}] {trace.RootTraceName}"), "No matching traces."));
         return 0;
@@ -416,12 +478,74 @@ internal static class ObservabilityCommands
         }
         else
         {
-            var rows = Items(payload, "rows");
+            var rows = Items(payload, "rows").ToArray();
+            if (rows.Length == 0 && (options.Value("--entity") is not null || options.Value("--field") is not null || options.Value("--action") is not null))
+            {
+                var hint = await BuildAuditEmptyHintAsync(options, cancellationToken);
+                var hasSuggestion = hint.Contains(Environment.NewLine, StringComparison.Ordinal);
+                output.Result(
+                    hasSuggestion
+                        ? new { rows = Array.Empty<object>(), total = 0, nextCursor = (string?)null, hint }
+                        : (object)payload,
+                    hint);
+                return 0;
+            }
             output.Result(payload, FormatLines(rows.Select(row =>
                 $"{Text(row, "timestamp")} {Text(row, "entity")} #{Text(row, "entityId")} {Text(row, "action")} {Text(row, "field")} " +
                 $"{Text(row, "before")} -> {Text(row, "after")}"), "No matching audit events."));
         }
         return 0;
+    }
+
+    internal static string FormatAuditEmptyHint(string? requestedEntity, string? requestedField, string? requestedAction, JsonElement facets)
+    {
+        var hints = new List<string>();
+        AppendFacetHint("entity", "--entity", requestedEntity, facets, hints);
+        AppendFacetHint("field", "--field", requestedField, facets, hints);
+        AppendFacetHint("action", "--action", requestedAction, facets, hints);
+        return hints.Count == 0
+            ? "No matching audit events."
+            : "No matching audit events." + Environment.NewLine + string.Join(Environment.NewLine, hints);
+
+        static void AppendFacetHint(string facetKey, string flag, string? requested, JsonElement root, List<string> target)
+        {
+            if (string.IsNullOrWhiteSpace(requested))
+            {
+                return;
+            }
+            var values = Items(root, facetKey)
+                .Select(item => (Value: Text(item, "value"), Count: Number(item, "count")))
+                .Where(item => item.Value.Length > 0)
+                .ToArray();
+            if (values.Length == 0)
+            {
+                return;
+            }
+            var exact = values.Any(item => item.Value.Equals(requested, StringComparison.OrdinalIgnoreCase));
+            if (exact)
+            {
+                return;
+            }
+            var close = values.Where(item => item.Value.Contains(requested, StringComparison.OrdinalIgnoreCase)).ToArray();
+            var list = string.Join(", ", values.Take(10).Select(item => $"{item.Value} ({item.Count})"));
+            var suggestion = close.Length > 0
+                ? $" Did you mean {string.Join(" or ", close.Take(3).Select(item => $"{flag} \"{item.Value}\""))}?"
+                : "";
+            target.Add($"No exact {facetKey} match for \"{requested}\".{suggestion} Available {facetKey} values: {list}.");
+        }
+    }
+
+    private static async Task<string> BuildAuditEmptyHintAsync(CliOptions options, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var facets = await GetJsonAsync($"http://127.0.0.1:{AppEnvironment.AuditInboxPort}/api/facets", "Audit Inbox", AuditHint, cancellationToken);
+            return FormatAuditEmptyHint(options.Value("--entity"), options.Value("--field"), options.Value("--action"), facets.RootElement);
+        }
+        catch (CliException)
+        {
+            return "No matching audit events.";
+        }
     }
 
     private static async Task<JsonDocument> GetJsonAsync(string url, string service, string hint, CancellationToken cancellationToken)

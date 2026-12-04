@@ -239,6 +239,7 @@ internal sealed class DotnetProjects(ProcessRunner processes, string toolingRoot
                     : "";
                 throw new CliException($"Pre-build failed for {target} ({build.ErrorCount} errors in {build.Seconds}s). Fix compile errors before running e2 up.{detail}");
             }
+            output.Info($"Built {target} in {build.Seconds}s.");
         }
     }
 

@@ -10,7 +10,10 @@ Run the EMSmart2.0 API, SQS workers, Audit Inbox, and fixture seeder locally wit
 
 ## Set up
 
-Clone this repo alongside `EMSmart2.0`. Until the local runtime hooks PR (#6092) merges into `master`, check out `chore/local-dev-runtime-hooks` in `EMSmart2.0` and run `git submodule update --init --recursive`.
+Clone this repo alongside `EMSmart2.0`. Until the local runtime hooks PR (#6092) merges into `master`:
+
+- For standalone local dev, check out `chore/local-dev-runtime-hooks` in `EMSmart2.0` and run `git submodule update --init --recursive`.
+- To test another open PR or feature branch locally, merge the hooks branch without committing (`git merge --no-commit --no-ff origin/chore/local-dev-runtime-hooks`) or cherry-pick it onto your branch, and drop it (`git merge --abort` / reset) before pushing.
 
 Optional (recommended): put `e2` on your `PATH` so you can run it straight from any E2 worktree (`--backend` is auto-detected from your current directory):
 
@@ -38,16 +41,16 @@ e2 worker encounter-advancement-queue
 e2 down --drop-db
 ```
 
-`e2 up` automatically starts missing Docker containers (Postgres, Redis, Floci, Grafana/Loki/Tempo), initializes the scratch database and Floci queues if missing, pre-builds target projects (`--no-build` to skip), and starts `api` (`http://127.0.0.1:5001`) + `audit-inbox` (`http://127.0.0.1:5088`). Add `--with-billing-rules`, `--frontend <path>`, `--full`, or `--no-audit` as needed.
+`e2 up` automatically starts missing Docker containers (Postgres, Redis, Floci, Grafana/Loki/Tempo), initializes the scratch database and Floci queues if missing (the first run for a new migration set builds a cached migration bundle once and takes ~2-3 minutes), pre-builds target projects (`--no-build` to skip), and starts `api` (`http://127.0.0.1:5001`) + `audit-inbox` (`http://127.0.0.1:5088`). Add `--with-billing-rules`, `--frontend <path>`, `--full`, `--no-audit`, `--feature <name>=<true|false>`, or `--env <KEY>=<VALUE>` as needed.
 
-The API accepts loopback requests without a bearer token. Local Grafana is available at <http://localhost:3000> and Audit Inbox at <http://127.0.0.1:5088>.
+The API accepts loopback requests without a bearer token (request/response JSON is `snake_case`). Local Grafana is available at <http://localhost:3000> and Audit Inbox at <http://127.0.0.1:5088>.
 
 Inspect local evidence from the CLI:
 
-- `e2 logs --service api` for structured, deduplicated Loki logs auto-scoped to the active stack's database and start time (add `--trace-id <id>`, `--grep <text>`, `--exclude <text>`, `--all-sessions`, or `--console` for raw process stdout/stderr).
-- `e2 traces --service WebApi` for Tempo traces and spans (all modes send OTLP traces to local Grafana/Tempo).
+- `e2 logs --service api` for structured, deduplicated Loki logs auto-scoped to the active stack's database and start time (add `--trace-id <id>`, `--grep <text>`, `-i`/`--ignore-case`, `--exclude <text>`, `--all-sessions`, or `--console` for raw process stdout/stderr).
+- `e2 traces --service WebApi` (auto-scoped to active session and server spans; add `--grep <text>`, `--all-sessions`, `--all-spans`, or `--trace-id <id>` for spans with HTTP status and SQL previews).
 - `e2 sql --db my-fixtures-local --query "SELECT id FROM encounter"` for a read-only Postgres query.
-- `e2 audit --status` and `e2 audit --entity Encounter --id <id>` for captured Audit Inbox records.
+- `e2 audit --status` and `e2 audit --entity "Provider Profile" --id <id>` for captured Audit Inbox records.
 - Add `--json` to any command for structured output.
 
 See the [Seeder guide](tools/EMSmart.Seeder/README.md) for declarative fixture examples and the [Audit Inbox guide](development/audit-inbox/README.md) for local audit capture details.

@@ -79,7 +79,8 @@ internal static class AppEnvironment
         string db,
         int? port = null,
         bool publishAuditLogs = true,
-        string? workerQueueId = null)
+        string? workerQueueId = null,
+        IReadOnlyDictionary<string, string>? overrides = null)
     {
         if (File.Exists(Path.Combine(projectDir, "override-appsettings.json")))
         {
@@ -193,6 +194,14 @@ internal static class AppEnvironment
             if (workerQueues.ContainsKey(entry.Id))
             {
                 env[$"{prefix}__PoolingMaxTimeout"] = "1";
+            }
+        }
+
+        if (overrides is not null)
+        {
+            foreach (var (key, value) in overrides)
+            {
+                env[key] = value;
             }
         }
 

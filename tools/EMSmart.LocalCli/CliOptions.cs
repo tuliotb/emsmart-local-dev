@@ -8,7 +8,8 @@ internal sealed class CliOptions
     private static readonly string[] _valueOptions =
         ["--backend", "--db", "--spec", "--spec-file", "--recipe", "--scenario", "--mode", "--seed", "--frontend", "--entity",
             "--only", "--worker-queue", "--wait-timeout", "--service", "--since", "--grep", "--exclude", "--level", "--limit",
-            "--query", "--file", "--trace-id", "--min-ms", "--id", "--action", "--field", "--search"];
+            "--query", "--file", "--trace-id", "--min-ms", "--id", "--action", "--field", "--search", "--feature", "--env"];
+    private static readonly HashSet<string> _multiValueOptions = new(["--feature", "--env"], StringComparer.Ordinal);
     internal static readonly string[] SeedSources = ["--spec", "--spec-file", "--recipe", "--scenario"];
     private static readonly Dictionary<string, string[]> _commandOptions = new(StringComparer.Ordinal)
     {
@@ -22,17 +23,18 @@ internal sealed class CliOptions
         ["seed-list"] = [],
         ["seed-validate"] = ["--spec", "--spec-file", "--recipe"],
         ["clean"] = ["--yes"],
-        ["up"] = ["--frontend", "--full", "--with-billing-rules", "--no-billing-rules", "--no-audit", "--with-migrations", "--no-build", "--only", "--worker-queue", "--no-frontend", "--detach", "--wait-timeout"],
+        ["up"] = ["--frontend", "--full", "--with-billing-rules", "--no-billing-rules", "--no-audit", "--with-migrations", "--no-build", "--only", "--worker-queue", "--no-frontend", "--detach", "--wait-timeout", "--feature", "--env"],
         ["down"] = ["--drop-db"],
         ["status"] = [],
-        ["worker"] = [],
-        ["logs"] = ["--service", "--since", "--grep", "--exclude", "--level", "--trace-id", "--limit", "--all-sessions", "--raw", "--console"],
+        ["worker"] = ["--list", "--no-build"],
+        ["logs"] = ["--service", "--since", "--grep", "--exclude", "--level", "--trace-id", "--limit", "--all-sessions", "--raw", "--console", "-i", "--ignore-case"],
         ["sql"] = ["--query", "--file", "--limit"],
-        ["traces"] = ["--service", "--since", "--trace-id", "--min-ms", "--limit"],
+        ["traces"] = ["--service", "--since", "--trace-id", "--min-ms", "--limit", "--grep", "--all-sessions", "--all-spans"],
         ["audit"] = ["--entity", "--id", "--action", "--field", "--search", "--limit", "--status"]
     };
 
     private readonly Dictionary<string, string> _options = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<string>> _multiOptions = new(StringComparer.Ordinal);
     private string? _target;
 
     public string Command { get; private set; } = "";
@@ -46,6 +48,8 @@ internal sealed class CliOptions
 
     public bool Has(string option) => _options.ContainsKey(option);
     public string? Value(string option) => _options.GetValueOrDefault(option);
+    public IReadOnlyList<string> Values(string option) =>
+        _multiOptions.TryGetValue(option, out var values) ? values : [];
 
     public static CliOptions Parse(string[] args)
     {
@@ -97,13 +101,40 @@ internal sealed class CliOptions
 
             if (_valueOptions.Contains(flag))
             {
-                var value = parts.Length == 2 ? parts[1] :
-                    i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal) ? args[++i] : null;
-                options._options[flag] = value ?? throw new CliException($"{flag} requires a value.");
+                string? value;
+                if (parts.Length == 2)
+                {
+                    value = parts[1];
+                }
+                else if (flag == "--grep" && options.Command == "logs" && i + 2 < args.Length && args[i + 1] == "-i")
+                {
+                    // Accept unix-style `e2 logs --grep -i <pattern>` alongside `e2 logs -i --grep <pattern>`.
+                    options._options["--ignore-case"] = "";
+                    i += 2;
+                    value = args[i];
+                }
+                else
+                {
+                    value = i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal) ? args[++i] : null;
+                }
+                if (value is null)
+                {
+                    throw new CliException($"{flag} requires a value.");
+                }
+                options._options[flag] = value;
+                if (_multiValueOptions.Contains(flag))
+                {
+                    if (!options._multiOptions.TryGetValue(flag, out var list))
+                    {
+                        list = [];
+                        options._multiOptions[flag] = list;
+                    }
+                    list.Add(value);
+                }
             }
             else if (parts.Length == 1)
             {
-                options._options[flag] = "";
+                options._options[flag == "-i" ? "--ignore-case" : flag] = "";
             }
             else
             {
@@ -143,11 +174,41 @@ internal sealed class CliOptions
             }
             options.WaitTimeoutSeconds = seconds;
         }
-        if (options.Command == "worker" && string.IsNullOrWhiteSpace(options._target))
+        if (options.Command == "worker" && !options.Has("--list") && string.IsNullOrWhiteSpace(options._target))
         {
-            throw new CliException("worker requires a queue ID (for example: e2 worker encounter-import-queue).");
+            throw new CliException("worker requires a queue ID (for example: e2 worker encounter-import-queue) or --list.");
         }
+        _ = ParseEnvironmentOverrides(options);
         return options;
+    }
+
+    internal static Dictionary<string, string> ParseEnvironmentOverrides(CliOptions options)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var entry in options.Values("--feature"))
+        {
+            var parts = entry.Split('=', 2);
+            if (parts.Length != 2 || string.IsNullOrWhiteSpace(parts[0]))
+            {
+                throw new CliException($"--feature expects '<name>=<true|false>' (got '{entry}').");
+            }
+            var normalized = parts[1].Trim().ToLowerInvariant();
+            if (normalized is not ("true" or "false"))
+            {
+                throw new CliException($"--feature value for '{parts[0]}' must be 'true' or 'false' (got '{parts[1]}').");
+            }
+            result[$"FeatureFlags__{parts[0].Trim()}"] = normalized;
+        }
+        foreach (var entry in options.Values("--env"))
+        {
+            var parts = entry.Split('=', 2);
+            if (parts.Length != 2 || string.IsNullOrWhiteSpace(parts[0]))
+            {
+                throw new CliException($"--env expects '<KEY>=<VALUE>' (got '{entry}').");
+            }
+            result[parts[0].Trim()] = parts[1];
+        }
+        return result;
     }
 
     public int IntegerOption(string flag, int fallback, int minimum = 1)
@@ -179,13 +240,13 @@ internal sealed class CliOptions
             "seed-list" + common,
             "seed-validate (--spec <json> | --spec-file <path> | --recipe <name-or-path>)" + common,
             "clean --yes" + common,
-            "up [--worker-queue <queue-id>] [--with-billing-rules] [--frontend <path>] [--full] [--no-audit] [--with-migrations] [--no-build] [--detach] [--wait-timeout <seconds>]" + common,
+            "up [--worker-queue <queue-id>] [--with-billing-rules] [--frontend <path>] [--full] [--no-audit] [--feature <name>=<true|false>] [--env <KEY>=<VALUE>] [--with-migrations] [--no-build] [--detach] [--wait-timeout <seconds>]" + common,
             "down [--drop-db]" + common,
             "status" + json,
-            "worker <queue-id>" + json,
-            "logs [--service <name|all>] [--since <duration>] [--grep <text>] [--exclude <text>] [--level <level>] [--trace-id <id>] [--db <name>] [--all-sessions] [--console] [--raw] [--limit <n>]" + json,
+            "worker (<queue-id> [--no-build] | --list)" + json,
+            "logs [--service <name|all>] [--since <duration>] [--grep <text>] [-i|--ignore-case] [--exclude <text>] [--level <level>] [--trace-id <id>] [--db <name>] [--all-sessions] [--console] [--raw] [--limit <n>]" + json,
             "sql --db <db> (--query <sql> | --file <path>) [--limit <n>]" + json,
-            "traces [--service <name>] [--since <duration>] [--trace-id <id>] [--min-ms <n>] [--limit <n>]" + json,
+            "traces [--service <name>] [--since <duration>] [--grep <text>] [--trace-id <id>] [--min-ms <n>] [--all-sessions] [--all-spans] [--limit <n>]" + json,
             "audit [--entity <name>] [--id <entityId>] [--action <action>] [--field <field>] [--search <text>] [--limit <n>] [--status]" + json
         ];
         return "EMSmart local development commands" + Environment.NewLine +

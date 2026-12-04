@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -96,12 +97,15 @@ internal sealed class MigrationCache(ProcessRunner processes, string backend, st
         {
             throw new CliException($"dotnet tool restore failed: {Program.Tail(result.ErrorOutput, 1500)}");
         }
+        output.Info($"  [1/2] Compiling {startupProject} with migrations...");
+        var compileTimer = Stopwatch.StartNew();
         result = await processes.RunAsync(["dotnet", "build", startup, "--nologo", "-v:q", "-p:SkipMigrations=false"],
             backend, MigrationsBuildEnvironment, timeoutSeconds: 600);
         if (!result.Ok)
         {
             throw new CliException($"Building {startupProject} with migrations failed:\n{Program.Tail(result.Output, 2500)}");
         }
+        output.Info($"  [1/2] Compiled {startupProject} in {Program.Seconds(compileTimer)}s.");
 
         var target = BundleDirectory(kind, digest);
         var staging = target + "-" + Guid.NewGuid().ToString("N") + ".tmp";
@@ -109,6 +113,8 @@ internal sealed class MigrationCache(ProcessRunner processes, string backend, st
         try
         {
             var bundle = Path.Combine(staging, BundleFilename(kind, OperatingSystem.IsWindows()));
+            output.Info($"  [2/2] Packaging self-contained {kind} migration bundle...");
+            var bundleTimer = Stopwatch.StartNew();
             result = await processes.RunAsync(["dotnet", "tool", "run", "dotnet-ef", "--", "migrations", "bundle", "--force",
                 "--self-contained", "-r", RuntimeInformation.RuntimeIdentifier, "--project", Path.Combine(backend, project),
                 "--startup-project", startup, "--context", context, "--output", bundle], toolingRoot, MigrationsBuildEnvironment);
@@ -116,6 +122,7 @@ internal sealed class MigrationCache(ProcessRunner processes, string backend, st
             {
                 throw new CliException($"dotnet-ef bundle failed for {kind}:\n{Program.Tail(result.Output, 2500)}");
             }
+            output.Info($"  [2/2] Packaged {kind} migration bundle in {Program.Seconds(bundleTimer)}s.");
             if (kind == "br")
             {
                 var source = Path.Combine(backend, BrMigrations, "Sql");
@@ -149,6 +156,7 @@ internal sealed class MigrationCache(ProcessRunner processes, string backend, st
     {
         var directory = BundleDirectory(kind, digest);
         var bundle = Path.Combine(directory, BundleFilename(kind, OperatingSystem.IsWindows()));
+        var applyTimer = Stopwatch.StartNew();
         output.Info($"Applying {kind} migrations to {db}...");
         var result = await processes.RunAsync([bundle, "--connection", Postgres.ConnectionString(db)], directory,
             start =>
@@ -170,6 +178,7 @@ internal sealed class MigrationCache(ProcessRunner processes, string backend, st
         {
             throw new CliException($"{kind} migration bundle failed on {db}:\n{Program.Tail(result.Output, 2500)}");
         }
+        output.Info($"Applied {kind} migrations to {db} in {Program.Seconds(applyTimer)}s.");
     }
 
     private static void MigrationsBuildEnvironment(System.Diagnostics.ProcessStartInfo start)

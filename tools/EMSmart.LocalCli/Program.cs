@@ -91,9 +91,22 @@ internal static class Program
             if (options.Command == "worker")
             {
                 var running = LocalStack.TryReadRunningState(LocalStack.StateDirectory());
+                if (options.Has("--list"))
+                {
+                    var localSettings = ReadLocalSettings(toolingRoot);
+                    var queueBackend = running?.Backend ?? ResolveBackend(toolingRoot, options.Value("--backend"), localSettings?.Backend);
+                    var queueDb = running?.Db ?? options.ExplicitDb ?? localSettings?.Database ?? Postgres.DefaultDatabase;
+                    var queues = AppEnvironment.WorkerQueues(queueBackend, queueDb)
+                        .OrderBy(pair => pair.Key, StringComparer.Ordinal)
+                        .Select(pair => new { id = pair.Key, url = pair.Value })
+                        .ToArray();
+                    output.Result(new { ok = true, count = queues.Length, queues },
+                        string.Join(Environment.NewLine, queues.Select(q => q.id)));
+                    return 0;
+                }
                 var workerProjects = running is null ? null : new DotnetProjects(processes, toolingRoot, running.Backend, output, cancellationToken);
                 return await new LocalStack(LocalStack.StateDirectory(), processes, output)
-                    .SwitchWorkerQueueAsync(options.Target, workerProjects, cancellationToken);
+                    .SwitchWorkerQueueAsync(options.Target, workerProjects, options.Has("--no-build"), cancellationToken);
             }
             if (options.Command == "logs" && options.Has("--console"))
             {

@@ -142,16 +142,26 @@ public class LocalStackTests
     [Fact]
     public void ParsesWorkerStatusDownAndHelpOptions()
     {
-        var worker = CliOptions.Parse(["worker", "encounter-import-queue", "--json"]);
+        var worker = CliOptions.Parse(["worker", "encounter-import-queue", "--no-build", "--json"]);
         Assert.Equal("worker", worker.Command);
         Assert.Equal("encounter-import-queue", worker.Target);
+        Assert.True(worker.Has("--no-build"));
         Assert.True(worker.Json);
+
+        var workerList = CliOptions.Parse(["worker", "--list", "--json"]);
+        Assert.Equal("worker", workerList.Command);
+        Assert.True(workerList.Has("--list"));
 
         var workerHelp = CliOptions.Parse(["worker", "--help"]);
         Assert.True(workerHelp.Help);
         Assert.Equal("worker", workerHelp.Command);
 
         Assert.Throws<CliException>(() => CliOptions.Parse(["worker"]));
+
+        var tracesOpts = CliOptions.Parse(["traces", "--grep", "providers", "--all-sessions", "--all-spans"]);
+        Assert.Equal("providers", tracesOpts.Value("--grep"));
+        Assert.True(tracesOpts.Has("--all-sessions"));
+        Assert.True(tracesOpts.Has("--all-spans"));
 
         var downDrop = CliOptions.Parse(["down", "--drop-db", "--json"]);
         Assert.True(downDrop.Has("--drop-db"));
@@ -161,5 +171,60 @@ public class LocalStackTests
 
         var consoleLogs = CliOptions.Parse(["logs", "--console", "--service", "worker-app", "--limit", "25"]);
         Assert.True(consoleLogs.Has("--console"));
+    }
+
+    [Fact]
+    public void ParsesAndAppliesFeatureAndEnvOverridesOnUp()
+    {
+        var options = CliOptions.Parse([
+            "up", "--detach",
+            "--feature", "enable_unpriced_charges=true",
+            "--feature=enable_gps_coordinates=FALSE",
+            "--env", "FeatureManagement__Enabled=true",
+            "--env", "AwsAppConfig__Endpoint=http://127.0.0.1:2772"
+        ]);
+        var overrides = CliOptions.ParseEnvironmentOverrides(options);
+        Assert.Equal("true", overrides["FeatureFlags__enable_unpriced_charges"]);
+        Assert.Equal("false", overrides["FeatureFlags__enable_gps_coordinates"]);
+        Assert.Equal("true", overrides["FeatureManagement__Enabled"]);
+        Assert.Equal("http://127.0.0.1:2772", overrides["AwsAppConfig__Endpoint"]);
+
+        using var backend = new TemporaryDirectory();
+        backend.Write("src/WebApi/appsettings.json", """
+            {
+              "QueueManager": { "queues": [
+                { "Id": "audit-queue", "Configuration": { "QueueUrl": "https://sqs/0/emsmart2-audit-dev" } }
+              ] }
+            }
+            """);
+        backend.Write("src/WorkerApp/appsettings.json", """{ "QueueManager": { "queues": [] } }""");
+        using var tooling = new TemporaryDirectory();
+        var specs = LocalStack.PlanServices(options, backend.Root, tooling.Root, "feature-test-db", local: null);
+        var api = Assert.Single(specs, s => s.Name == "api");
+        Assert.Equal("true", api.Environment["FeatureFlags__enable_unpriced_charges"]);
+        Assert.Equal("false", api.Environment["FeatureFlags__enable_gps_coordinates"]);
+        Assert.Equal("true", api.Environment["FeatureManagement__Enabled"]);
+        Assert.Equal("http://127.0.0.1:2772", api.Environment["AwsAppConfig__Endpoint"]);
+
+        Assert.Throws<CliException>(() => CliOptions.Parse(["up", "--feature", "enable_unpriced_charges"]));
+        Assert.Throws<CliException>(() => CliOptions.Parse(["up", "--feature", "enable_unpriced_charges=yes"]));
+        Assert.Throws<CliException>(() => CliOptions.Parse(["up", "--env", "=missing-key"]));
+        Assert.Throws<CliException>(() => CliOptions.Parse(["up", "--env", "NO_EQUALS"]));
+    }
+
+    [Fact]
+    public void LogsAcceptsIgnoreCaseFlagBeforeOrAfterGrep()
+    {
+        var before = CliOptions.Parse(["logs", "-i", "--grep", "appconfig"]);
+        Assert.True(before.Has("--ignore-case"));
+        Assert.Equal("appconfig", before.Value("--grep"));
+
+        var after = CliOptions.Parse(["logs", "--grep", "-i", "appconfig"]);
+        Assert.True(after.Has("--ignore-case"));
+        Assert.Equal("appconfig", after.Value("--grep"));
+
+        var longFlag = CliOptions.Parse(["logs", "--ignore-case", "--grep", "AppConfig"]);
+        Assert.True(longFlag.Has("--ignore-case"));
+        Assert.Equal("AppConfig", longFlag.Value("--grep"));
     }
 }

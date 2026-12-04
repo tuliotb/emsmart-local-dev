@@ -203,4 +203,80 @@ public class ObservabilityCommandsTests
         Assert.Equal("/api/events?limit=50", ObservabilityCommands.AuditPath(CliOptions.Parse(["audit"])));
         Assert.Equal("/api/status", ObservabilityCommands.AuditPath(CliOptions.Parse(["audit", "--status"])));
     }
+
+    [Fact]
+    public void BuildLogQuerySupportsIgnoreCaseGrep()
+    {
+        Assert.Equal("""{service_name="api"} |~ "(?i)app\\.config" """,
+            ObservabilityCommands.BuildLogQuery("api", "app.config", null, ignoreCase: true) + " ");
+    }
+
+    [Fact]
+    public void FormatTraceSpanIncludesHttpStatusSqlAndException()
+    {
+        var httpSpan = new ObservabilityCommands.TraceSpan("1", "", "EMSmartApi.WebApi", "PUT v1/providers", "SERVER", 15.2,
+            "STATUS_CODE_UNSET", new Dictionary<string, object?> { ["http.response.status_code"] = 200L });
+        Assert.Contains("PUT v1/providers STATUS_CODE_UNSET HTTP 200", ObservabilityCommands.FormatTraceSpan(httpSpan));
+
+        var dbSpan = new ObservabilityCommands.TraceSpan("2", "1", "EMSmartApi.WebApi", "am21719-local", "CLIENT", 1.25,
+            "STATUS_CODE_UNSET", new Dictionary<string, object?>
+            {
+                ["db.statement"] = "UPDATE provider\nSET is_allowing_unpriced_charges = @p0\nWHERE id = @p1"
+            });
+        Assert.Contains("SQL: UPDATE provider SET is_allowing_unpriced_charges = @p0 WHERE id = @p1",
+            ObservabilityCommands.FormatTraceSpan(dbSpan));
+
+        var errSpan = new ObservabilityCommands.TraceSpan("3", "1", "EMSmartApi.WebApi", "GET v1/providers/1", "SERVER", 3.1,
+            "STATUS_CODE_ERROR", new Dictionary<string, object?>
+            {
+                ["http.status_code"] = 404L,
+                ["exception.type"] = "NotFoundException",
+                ["exception.message"] = "Provider 1 not found"
+            });
+        var formatted = ObservabilityCommands.FormatTraceSpan(errSpan);
+        Assert.Contains("HTTP 404", formatted);
+        Assert.Contains("ERR: NotFoundException: Provider 1 not found", formatted);
+    }
+
+    [Fact]
+    public void FormatAuditEmptyHintSuggestsMatchingEntityAndListsAvailableValues()
+    {
+        using var facets = JsonDocument.Parse("""
+            {
+              "entity": [
+                { "value": "Provider Profile", "count": 5 },
+                { "value": "Encounter", "count": 2 }
+              ],
+              "field": [
+                { "value": "Allow Unpriced Charges", "count": 5 }
+              ],
+              "action": [
+                { "value": "Edit", "count": 5 }
+              ]
+            }
+            """);
+        var hint = ObservabilityCommands.FormatAuditEmptyHint("Provider", null, null, facets.RootElement);
+        Assert.Contains("""Did you mean --entity "Provider Profile"?""", hint);
+        Assert.Contains("Provider Profile (5), Encounter (2)", hint);
+
+        var exactEmpty = ObservabilityCommands.FormatAuditEmptyHint("Provider Profile", null, null, facets.RootElement);
+        Assert.Equal("No matching audit events.", exactEmpty);
+    }
+
+    [Fact]
+    public void ReadTraceSearchFiltersByGrepSubstring()
+    {
+        using var payload = JsonDocument.Parse("""
+            {
+              "traces": [
+                { "traceID": "aaa", "rootServiceName": "EMSmartApi.WebApi", "rootTraceName": "PUT v1/providers", "startTimeUnixNano": "200", "durationMs": 20 },
+                { "traceID": "bbb", "rootServiceName": "EMSmartApi.WebApi", "rootTraceName": "POST", "startTimeUnixNano": "300", "durationMs": 2 },
+                { "traceID": "ccc", "rootServiceName": "EMSmartApi.WebApi", "rootTraceName": "PUT v1/encounters", "startTimeUnixNano": "100", "durationMs": 40 }
+              ]
+            }
+            """);
+        var filtered = ObservabilityCommands.ReadTraceSearch(payload.RootElement, "WebApi", minMs: 0, limit: 10, grep: "PROVIDERS");
+        var single = Assert.Single(filtered);
+        Assert.Equal("aaa", single.TraceId);
+    }
 }
