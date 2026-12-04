@@ -81,22 +81,26 @@ internal static class Program
                 ?? throw new CliException("Could not locate the EMSmart tooling checkout. Run the launcher from development/.");
             if (options.Command == "down")
             {
-                return await new AspireStack(AspireStack.StateDirectory(), processes, output).DownAsync(toolingRoot);
+                return await new LocalStack(LocalStack.StateDirectory(), processes, output)
+                    .DownAsync(options.Has("--drop-db"), new Postgres(processes));
             }
             if (options.Command == "status")
             {
-                return await new AspireStack(AspireStack.StateDirectory(), processes, output).StatusAsync(toolingRoot, options.Json);
+                return await new LocalStack(LocalStack.StateDirectory(), processes, output).StatusAsync(options.Json);
             }
             if (options.Command == "worker")
             {
-                return await new AspireStack(AspireStack.StateDirectory(), processes, output).SwitchWorkerQueueAsync(toolingRoot, options.Target);
+                var running = LocalStack.TryReadRunningState(LocalStack.StateDirectory());
+                var workerProjects = running is null ? null : new DotnetProjects(processes, toolingRoot, running.Backend, output, cancellationToken);
+                return await new LocalStack(LocalStack.StateDirectory(), processes, output)
+                    .SwitchWorkerQueueAsync(options.Target, workerProjects, cancellationToken);
             }
             if (options.Command == "logs" && options.Has("--console"))
             {
                 var service = options.Value("--service") ?? "api";
                 var limit = options.IntegerOption("--limit", 100);
-                return await new AspireStack(AspireStack.StateDirectory(), processes, output)
-                    .ConsoleLogsAsync(toolingRoot, service, limit, options.Value("--grep"), options.Json);
+                return new LocalStack(LocalStack.StateDirectory(), processes, output)
+                    .ConsoleLogs(service, limit, options.Value("--grep"), options.Json);
             }
             var local = ReadLocalSettings(toolingRoot);
             options.ConfiguredDb = local?.Database;
@@ -134,13 +138,9 @@ internal static class Program
                     return await database.RunAsync(options);
                 case "build":
                     return await projects.BuildAsync(options);
-                case "up" when options.Has("--detach"):
-                    await projects.PreBuildForUpAsync(options);
-                    return await new AspireStack(AspireStack.StateDirectory(), processes, output)
-                        .UpAsync(options, backend, toolingRoot, cancellationToken);
                 case "up":
-                    await projects.PreBuildForUpAsync(options);
-                    return await UpAsync(options, backend, toolingRoot, processes, output);
+                    return await new LocalStack(LocalStack.StateDirectory(), processes, output)
+                        .UpAsync(options, backend, toolingRoot, local, postgres, database, projects, cancellationToken);
                 default:
                     return await projects.SeedAsync(options, postgres);
             }
@@ -157,7 +157,7 @@ internal static class Program
         }
     }
 
-    internal sealed record LocalSettings(string? Backend, string? Database);
+    internal sealed record LocalSettings(string? Backend, string? Database, string? Frontend = null);
 
     internal static LocalSettings? ReadLocalSettings(string toolingRoot)
     {
@@ -170,14 +170,41 @@ internal static class Program
         return JsonSerializer.Deserialize<LocalSettings>(File.ReadAllText(file), new JsonSerializerOptions(JsonSerializerDefaults.Web));
     }
 
-    internal static string ResolveBackend(string toolingRoot, string? explicitBackend, string? configuredBackend)
+    internal static string? FindBackendInAncestors(string startDirectory)
     {
-        string[] candidates = explicitBackend is not null ? [Path.GetFullPath(explicitBackend)] :
-            !string.IsNullOrWhiteSpace(configuredBackend) ? [Path.GetFullPath(configuredBackend, toolingRoot)] :
-            [toolingRoot, Path.GetFullPath("../EMSmart2.0", toolingRoot), Path.GetFullPath("../ems2/master", toolingRoot)];
+        for (var directory = new DirectoryInfo(startDirectory); directory is not null; directory = directory.Parent)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, DotnetProjects.BuildTargets["api"])))
+            {
+                return directory.FullName;
+            }
+        }
+        return null;
+    }
+
+    internal static string ResolveBackend(string toolingRoot, string? explicitBackend, string? configuredBackend, string? currentDirectory = null)
+    {
+        if (explicitBackend is not null)
+        {
+            var full = Path.GetFullPath(explicitBackend);
+            if (File.Exists(Path.Combine(full, DotnetProjects.BuildTargets["api"])))
+            {
+                return full;
+            }
+            throw new CliException($"Could not find src/WebApi/WebAPI.csproj in {full}. Pass --backend <path>.");
+        }
+
+        if (FindBackendInAncestors(currentDirectory ?? Directory.GetCurrentDirectory()) is { } cwdBackend)
+        {
+            return cwdBackend;
+        }
+
+        string[] candidates = !string.IsNullOrWhiteSpace(configuredBackend)
+            ? [Path.GetFullPath(configuredBackend, toolingRoot)]
+            : [toolingRoot, Path.GetFullPath("../EMSmart2.0", toolingRoot), Path.GetFullPath("../ems2/master", toolingRoot)];
         return candidates.FirstOrDefault(path => File.Exists(Path.Combine(path, DotnetProjects.BuildTargets["api"])))
             ?? throw new CliException($"Could not find src/WebApi/WebAPI.csproj in {string.Join(", ", candidates)}. " +
-                "Pass --backend <path> or create dev.local.json from dev.local.example.json.");
+                "Run from inside an EMSmart2.0 checkout, pass --backend <path>, or create dev.local.json from dev.local.example.json.");
     }
 
     internal static string? FindToolingRoot(string start)
@@ -192,61 +219,7 @@ internal static class Program
         return null;
     }
 
-    internal static string[] UpArguments(CliOptions options, string backend)
-    {
-        var flags = new List<string> { $"--Emsmart:Backend={Path.GetFullPath(backend)}" };
-        if (options.Value("--frontend") is { } frontend)
-        {
-            flags.Add($"--Emsmart:Frontend={Path.GetFullPath(frontend)}");
-        }
-        if ((options.ExplicitDb ?? options.ConfiguredDb) is { } db)
-        {
-            flags.Add($"--Emsmart:Database={Postgres.RequireSafeDatabase(db)}");
-        }
-        if (options.Has("--only"))
-        {
-            flags.Add("--Emsmart:Profile=api");
-        }
-        if (options.Value("--worker-queue") is { } workerQueue)
-        {
-            flags.Add($"--Emsmart:WorkerQueueId={workerQueue}");
-        }
-        if (options.Value("--otel") is { } otel)
-        {
-            flags.Add($"--Emsmart:OtlpTarget={otel}");
-        }
-        if (options.Has("--no-frontend"))
-        {
-            flags.Add("--Emsmart:IncludeFrontend=false");
-        }
-        if (options.Has("--no-billing-rules"))
-        {
-            flags.Add("--Emsmart:IncludeBillingRules=false");
-        }
-        return [.. flags];
-    }
-
     internal static string SkipMigrations(CliOptions options) => options.Has("--with-migrations") ? "false" : "true";
-
-    private static async Task<int> UpAsync(CliOptions options, string backend, string toolingRoot,
-        ProcessRunner processes, ConsoleOutput output)
-    {
-        var args = UpArguments(options, backend);
-        var aspire = Path.Combine(toolingRoot, "development", "aspire-prototype");
-        await RestoreAspireToolsAsync(processes, aspire);
-
-        output.Info("Starting Aspire (dashboard: http://localhost:15173). Ctrl+C stops it.");
-        var result = await processes.RunAsync(
-            AspireStack.RunArguments(AspireStack.AppHostProjectPath(toolingRoot), args),
-            toolingRoot,
-            start =>
-            {
-                DotnetProjects.ConfigureDotnet(start);
-                start.Environment["SkipMigrations"] = SkipMigrations(options);
-            },
-            timeoutSeconds: null, inherit: true);
-        return result.ExitCode;
-    }
 
     internal static string ValidateDropTarget(CliOptions options)
     {
@@ -287,15 +260,6 @@ internal static class Program
         await postgres.DropDatabaseAsync(db);
         output.Result(new { ok = true, db, dropped = true }, $"{db}: dropped.");
         return 0;
-    }
-
-    internal static async Task RestoreAspireToolsAsync(ProcessRunner processes, string aspire)
-    {
-        var restore = await processes.RunAsync(["dotnet", "tool", "restore"], aspire, timeoutSeconds: 300);
-        if (!restore.Ok)
-        {
-            throw new CliException($"dotnet tool restore failed: {restore.ErrorOutput.Trim()}");
-        }
     }
 
     internal static double Seconds(Stopwatch timer) => Math.Round(timer.Elapsed.TotalSeconds, 2);

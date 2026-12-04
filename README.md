@@ -1,71 +1,55 @@
 # EMSmart local development
 
-Run the EMSmart2.0 API, workers, and fixture tools against a local database. This checkout holds the tooling. Point it at the E2 checkout you want to run.
+Run the EMSmart2.0 API, SQS workers, Audit Inbox, and fixture seeder locally with a single .NET 8 CLI (`e2`) and Docker Compose.
 
 ## Prerequisites
 
-- Docker Desktop. On Linux, Docker Engine with the Compose plugin also works.
-- .NET 8 SDK for the CLI, E2, and Seeder.
-- .NET 10 SDK for Aspire 17.0.1 (run automatically through `dnx aspire.cli@17.0.1`, with no separate Aspire CLI install required) and Audit Inbox. See their `global.json` files for the pinned SDK and patch policy.
-- Node 20 and Yarn only if you run the Angular frontend. Install its dependencies with `yarn install --frozen-lockfile` in the frontend checkout.
+- Docker Desktop (or Docker Engine with Compose on Linux).
+- **.NET 8 SDK** (same SDK E2 already uses; no .NET 10 or Aspire CLI required).
+- Node 20 and Yarn only if you run the Angular frontend (`--frontend <path>`).
 
 ## Set up
 
-Clone this repo alongside `EMSmart2.0`. Until the local runtime hooks PR merges into `master`, check out `chore/local-dev-runtime-hooks` in `EMSmart2.0`. Run `git submodule update --init --recursive` in that backend checkout.
+Clone this repo alongside `EMSmart2.0`. Until the local runtime hooks PR (#6092) merges into `master`, check out `chore/local-dev-runtime-hooks` in `EMSmart2.0` and run `git submodule update --init --recursive`.
 
-From the tooling root, create the local settings file.
-
-| Shell | Command |
-| --- | --- |
-| PowerShell | `Copy-Item dev.local.example.json dev.local.json` |
-| CMD | `copy dev.local.example.json dev.local.json` |
-| macOS/Linux | `cp dev.local.example.json dev.local.json` |
-
-Edit `backend` and `frontend` to match your checkouts. Relative paths start at the tooling root. Set `database` to your scratch database name. Use `--backend <path>` and `--db <name>` to override the file for a command.
-
-Start the shared containers from the tooling root.
+Optional (recommended): put `e2` on your `PATH` so you can run it straight from any E2 worktree (`--backend` is auto-detected from your current directory):
 
 ```sh
-docker compose -f development/local-development/docker-compose.yml up -d
+ln -s "$PWD/development/e2" ~/.local/bin/e2
 ```
+
+If you run commands from the tooling root instead, copy `dev.local.example.json` to `dev.local.json` and edit `backend` (and optionally `frontend` and `database`). Relative paths start at the tooling root.
 
 ## Run a workflow
 
-The commands below use `./development/e2`. In PowerShell or CMD, use `.\development\e2.cmd` with the same arguments. Replace `my-fixtures-local` with your scratch database name (scratch names must end in `-local`, `-dev`, `-test`, or `-tests`, and never contain `prod`, `stage`, or `preprod`).
+From any E2 worktree (or using `./development/e2` / `.\development\e2.cmd` from the tooling root), pick a scratch database name ending in `-local`, `-dev`, `-test`, or `-tests` (never containing `prod`, `stage`, or `preprod`):
 
 ```sh
-./development/e2 doctor --db my-fixtures-local
-./development/e2 db-init --db my-fixtures-local
-./development/e2 seed-schema --json
-./development/e2 seed --db my-fixtures-local --recipe billing-baseline-default --json
-./development/e2 build all
-```
+# Foreground (great for interactive development; Ctrl+C stops everything)
+e2 up --db my-fixtures-local
 
-Use `seed-schema --entity <Name>` for a single entity and `seed-list` for the built-in scenarios. Use `--spec-file fixture.json` for your own fixture. See the [Seeder guide](tools/EMSmart.Seeder/README.md) for fixture examples.
-
-Start the full stack with `./development/e2 up --db my-fixtures-local`. Use the sign-in URL printed by Aspire to open the dashboard at <http://localhost:15173>. Add `--no-frontend` to run without Angular. Ctrl+C stops a foreground run.
-
-For a detached API smoke test (optionally with an SQS worker queue), run the following commands. `e2 up` pre-builds the target projects first so compile errors fail fast (pass `--no-build` to skip).
-
-```sh
-./development/e2 up --only api --worker-queue encounter-import-queue --db my-fixtures-local --detach
+# Detached (great for scripts and AI agents; returns once healthy)
+e2 up --db my-fixtures-local --worker-queue encounter-import-queue --detach
+e2 seed-schema --entity Encounter --json
+e2 seed --db my-fixtures-local --spec-file fixture.json --json
 curl --max-time 30 http://127.0.0.1:5001/_health/ready
-./development/e2 status
-./development/e2 worker encounter-advancement-queue
-./development/e2 down
-./development/e2 db-drop --db my-fixtures-local --yes
+e2 status
+e2 worker encounter-advancement-queue
+e2 down --drop-db
 ```
 
-Use `curl.exe` in Windows PowerShell. The API accepts loopback requests without a bearer token. The [Aspire guide](development/aspire-prototype/README.md) covers the dashboard actions.
+`e2 up` automatically starts missing Docker containers (Postgres, Redis, Floci, Grafana/Loki/Tempo), initializes the scratch database and Floci queues if missing, pre-builds target projects (`--no-build` to skip), and starts `api` (`http://127.0.0.1:5001`) + `audit-inbox` (`http://127.0.0.1:5088`). Add `--with-billing-rules`, `--frontend <path>`, `--full`, or `--no-audit` as needed.
 
-Before stopping the stack, inspect local evidence:
+The API accepts loopback requests without a bearer token. Local Grafana is available at <http://localhost:3000> and Audit Inbox at <http://127.0.0.1:5088>.
 
-- `e2 logs --service api` for structured, deduplicated Loki logs auto-scoped to the active stack's database and start time (add `--trace-id <id>`, `--grep <text>`, `--exclude <text>`, `--all-sessions`, or `--console` for raw Aspire stdout/stderr).
-- `e2 traces --service WebApi` for Tempo traces and spans.
+Inspect local evidence from the CLI:
+
+- `e2 logs --service api` for structured, deduplicated Loki logs auto-scoped to the active stack's database and start time (add `--trace-id <id>`, `--grep <text>`, `--exclude <text>`, `--all-sessions`, or `--console` for raw process stdout/stderr).
+- `e2 traces --service WebApi` for Tempo traces and spans (all modes send OTLP traces to local Grafana/Tempo).
 - `e2 sql --db my-fixtures-local --query "SELECT id FROM encounter"` for a read-only Postgres query.
 - `e2 audit --status` and `e2 audit --entity Encounter --id <id>` for captured Audit Inbox records.
 - Add `--json` to any command for structured output.
 
-API-only mode sends traces to local Grafana Tempo by default. The full stack sends traces to the Aspire dashboard by default. Set `e2 up --otel aspire` or `e2 up --otel lgtm` to choose where traces go.
+See the [Seeder guide](tools/EMSmart.Seeder/README.md) for declarative fixture examples and the [Audit Inbox guide](development/audit-inbox/README.md) for local audit capture details.
 
 Point AI agents at [AGENTS.md](AGENTS.md) or [CLAUDE.md](CLAUDE.md) (and the [local-development skill](.agents/skills/local-development/SKILL.md)), and give them the scratch database name they may use. Keep `dev.local.json` local.

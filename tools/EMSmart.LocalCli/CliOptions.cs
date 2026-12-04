@@ -7,7 +7,7 @@ internal sealed class CliOptions
     private static readonly string[] _commonOptions = ["--backend", "--db", "--json"];
     private static readonly string[] _valueOptions =
         ["--backend", "--db", "--spec", "--spec-file", "--recipe", "--scenario", "--mode", "--seed", "--frontend", "--entity",
-            "--only", "--worker-queue", "--wait-timeout", "--otel", "--service", "--since", "--grep", "--exclude", "--level", "--limit",
+            "--only", "--worker-queue", "--wait-timeout", "--service", "--since", "--grep", "--exclude", "--level", "--limit",
             "--query", "--file", "--trace-id", "--min-ms", "--id", "--action", "--field", "--search"];
     internal static readonly string[] SeedSources = ["--spec", "--spec-file", "--recipe", "--scenario"];
     private static readonly Dictionary<string, string[]> _commandOptions = new(StringComparer.Ordinal)
@@ -22,8 +22,8 @@ internal sealed class CliOptions
         ["seed-list"] = [],
         ["seed-validate"] = ["--spec", "--spec-file", "--recipe"],
         ["clean"] = ["--yes"],
-        ["up"] = ["--frontend", "--no-billing-rules", "--with-migrations", "--no-build", "--only", "--worker-queue", "--no-frontend", "--detach", "--wait-timeout", "--otel"],
-        ["down"] = [],
+        ["up"] = ["--frontend", "--full", "--with-billing-rules", "--no-billing-rules", "--no-audit", "--with-migrations", "--no-build", "--only", "--worker-queue", "--no-frontend", "--detach", "--wait-timeout"],
+        ["down"] = ["--drop-db"],
         ["status"] = [],
         ["worker"] = [],
         ["logs"] = ["--service", "--since", "--grep", "--exclude", "--level", "--trace-id", "--limit", "--all-sessions", "--raw", "--console"],
@@ -56,11 +56,7 @@ internal sealed class CliOptions
             if (argument is "-h" or "--help")
             {
                 options.Help = true;
-                if (options.Command == "worker" && string.IsNullOrWhiteSpace(options._target))
-        {
-            throw new CliException("worker requires a queue ID (for example: e2 worker encounter-import-queue).");
-        }
-        return options;
+                return options;
             }
 
             // Allow the optional separator before seed-validate's input flags.
@@ -147,10 +143,6 @@ internal sealed class CliOptions
             }
             options.WaitTimeoutSeconds = seconds;
         }
-        if (options.Value("--otel") is { } otel && otel is not ("aspire" or "lgtm"))
-        {
-            throw new CliException("--otel must be aspire or lgtm.");
-        }
         if (options.Command == "worker" && string.IsNullOrWhiteSpace(options._target))
         {
             throw new CliException("worker requires a queue ID (for example: e2 worker encounter-import-queue).");
@@ -181,14 +173,14 @@ internal sealed class CliOptions
             "db-init [--skip-br] [--force-rebuild] [--adopt]" + common,
             "db-drop --db <name> --yes" + json,
             "migrate [--skip-br] [--force-rebuild] [--adopt]" + common,
-            "build [api|worker|br|seeder|all] [--with-migrations] [--no-restore]" + common,
+            "build [api|worker|br|audit|seeder|all] [--with-migrations] [--no-restore]" + common,
             "seed (--spec <json> | --spec-file <path> | --recipe <name-or-path> | --scenario <name>) [--mode upsert|append|reset-scenario] [--seed N] [--dry-run] [--yes]" + common,
             "seed-schema [--entity <Name>]" + common,
             "seed-list" + common,
             "seed-validate (--spec <json> | --spec-file <path> | --recipe <name-or-path>)" + common,
             "clean --yes" + common,
-            "up [--only api] [--worker-queue <queue-id>] [--frontend <path>] [--no-frontend] [--no-billing-rules] [--with-migrations] [--no-build] [--detach] [--wait-timeout <seconds>] [--otel aspire|lgtm]" + common,
-            "down" + common,
+            "up [--worker-queue <queue-id>] [--with-billing-rules] [--frontend <path>] [--full] [--no-audit] [--with-migrations] [--no-build] [--detach] [--wait-timeout <seconds>]" + common,
+            "down [--drop-db]" + common,
             "status" + json,
             "worker <queue-id>" + json,
             "logs [--service <name|all>] [--since <duration>] [--grep <text>] [--exclude <text>] [--level <level>] [--trace-id <id>] [--db <name>] [--all-sessions] [--console] [--raw] [--limit <n>]" + json,

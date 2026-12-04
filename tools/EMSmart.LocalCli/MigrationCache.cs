@@ -90,9 +90,8 @@ internal sealed class MigrationCache(ProcessRunner processes, string backend, st
             ? (InfrastructureE2, StartupE2, "ApplicationDbContext")
             : (InfrastructureBr, StartupBr, "BillingRulesDbContext");
         var startup = Path.Combine(backend, startupProject);
-        var aspire = Path.Combine(toolingRoot, "development", "aspire-prototype");
         output.Info($"Building {kind} migration bundle {digest} (one-time per migration set)...");
-        var result = await processes.RunAsync(["dotnet", "tool", "restore"], aspire, MigrationsBuildEnvironment, timeoutSeconds: 300);
+        var result = await processes.RunAsync(["dotnet", "tool", "restore"], toolingRoot, MigrationsBuildEnvironment, timeoutSeconds: 300);
         if (!result.Ok)
         {
             throw new CliException($"dotnet tool restore failed: {Program.Tail(result.ErrorOutput, 1500)}");
@@ -112,7 +111,7 @@ internal sealed class MigrationCache(ProcessRunner processes, string backend, st
             var bundle = Path.Combine(staging, BundleFilename(kind, OperatingSystem.IsWindows()));
             result = await processes.RunAsync(["dotnet", "tool", "run", "dotnet-ef", "--", "migrations", "bundle", "--force",
                 "--self-contained", "-r", RuntimeInformation.RuntimeIdentifier, "--project", Path.Combine(backend, project),
-                "--startup-project", startup, "--context", context, "--output", bundle], aspire, MigrationsBuildEnvironment);
+                "--startup-project", startup, "--context", context, "--output", bundle], toolingRoot, MigrationsBuildEnvironment);
             if (!result.Ok || !File.Exists(bundle))
             {
                 throw new CliException($"dotnet-ef bundle failed for {kind}:\n{Program.Tail(result.Output, 2500)}");

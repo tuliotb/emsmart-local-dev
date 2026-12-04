@@ -21,54 +21,30 @@ public class CliAndBuildTests
     [Theory]
     [InlineData(false, "true")]
     [InlineData(true, "false")]
-    public void UpPassesAspireArgumentsAndUsesWithMigrationsForTheEnvironment(bool withMigrations, string skip)
+    public void UpUsesWithMigrationsForSkipMigrations(bool withMigrations, string skip)
     {
-        string[] args = ["up", "--backend", "other backend", "--frontend", "other frontend", "--db", "lab", "--no-billing-rules"];
+        string[] args = ["up", "--backend", "other backend", "--db", "lab", "--no-billing-rules"];
         var options = CliOptions.Parse(withMigrations ? [.. args, "--with-migrations"] : args);
-        Assert.Equal(
-            [$"--Emsmart:Backend={Path.GetFullPath("other backend")}", $"--Emsmart:Frontend={Path.GetFullPath("other frontend")}",
-                "--Emsmart:Database=lab", "--Emsmart:IncludeBillingRules=false"],
-            Program.UpArguments(options, options.Value("--backend")!));
         Assert.Equal(skip, Program.SkipMigrations(options));
     }
 
     [Fact]
-    public void UpKeepsAppHostDefaultsForOmittedDatabaseAndFrontend()
+    public void UpBuildsExpectedTargets()
     {
-        var options = CliOptions.Parse(["up"]);
-        Assert.Equal($"--Emsmart:Backend={Path.GetFullPath(".")}", Assert.Single(Program.UpArguments(options, ".")));
-    }
+        var defaultUp = CliOptions.Parse(["up", "--detach"]);
+        Assert.Equal(["api", "audit"], DotnetProjects.UpBuildTargets(defaultUp));
 
-    [Theory]
-    [InlineData("lgtm")]
-    [InlineData("aspire")]
-    public void UpPassesExplicitOtlpTarget(string target)
-    {
-        var options = CliOptions.Parse(["up", "--only", "api", "--otel", target, "--detach"]);
-        Assert.Contains($"--Emsmart:OtlpTarget={target}", Program.UpArguments(options, "."));
-    }
+        var noAudit = CliOptions.Parse(["up", "--no-audit", "--detach"]);
+        Assert.Equal(["api"], DotnetProjects.UpBuildTargets(noAudit));
 
-    [Fact]
-    public void UpRejectsAnUnknownOtlpTarget()
-    {
-        Assert.Throws<CliException>(() => CliOptions.Parse(["up", "--otel", "invalid"]));
-    }
+        var apiWithWorker = CliOptions.Parse(["up", "--worker-queue", "encounter-import-queue", "--detach"]);
+        Assert.Equal(["api", "audit", "worker"], DotnetProjects.UpBuildTargets(apiWithWorker));
 
-    [Fact]
-    public void UpPassesWorkerQueueAndBuildsExpectedTargets()
-    {
-        var apiOnly = CliOptions.Parse(["up", "--only", "api", "--detach"]);
-        Assert.Equal(["api"], DotnetProjects.UpBuildTargets(apiOnly));
+        var full = CliOptions.Parse(["up", "--full", "--detach"]);
+        Assert.Equal(["api", "audit", "br"], DotnetProjects.UpBuildTargets(full));
 
-        var apiWithWorker = CliOptions.Parse(["up", "--only", "api", "--worker-queue", "encounter-import-queue", "--detach"]);
-        Assert.Contains("--Emsmart:WorkerQueueId=encounter-import-queue", Program.UpArguments(apiWithWorker, "."));
-        Assert.Equal(["api", "worker"], DotnetProjects.UpBuildTargets(apiWithWorker));
-
-        var full = CliOptions.Parse(["up", "--detach"]);
-        Assert.Equal(["api", "br"], DotnetProjects.UpBuildTargets(full));
-
-        var fullNoBr = CliOptions.Parse(["up", "--no-billing-rules", "--no-build", "--detach"]);
-        Assert.Equal(["api"], DotnetProjects.UpBuildTargets(fullNoBr));
+        var fullNoBr = CliOptions.Parse(["up", "--full", "--no-billing-rules", "--no-build", "--detach"]);
+        Assert.Equal(["api", "audit"], DotnetProjects.UpBuildTargets(fullNoBr));
         Assert.True(fullNoBr.Has("--no-build"));
     }
 
@@ -124,9 +100,13 @@ public class CliAndBuildTests
         var tooling = Path.Combine(directory.Root, "tooling");
         var local = Assert.IsType<Program.LocalSettings>(Program.ReadLocalSettings(tooling));
         Assert.Equal("fixture-local", local.Database);
-        Assert.Equal(Path.Combine(directory.Root, "configured backend"), Program.ResolveBackend(tooling, null, local.Backend));
+        Assert.Equal(Path.Combine(directory.Root, "configured backend"), Program.ResolveBackend(tooling, null, local.Backend, directory.Root));
         var explicitBackend = Path.Combine(directory.Root, "override");
-        Assert.Equal(explicitBackend, Program.ResolveBackend(tooling, explicitBackend, local.Backend));
+        Assert.Equal(explicitBackend, Program.ResolveBackend(tooling, explicitBackend, local.Backend, directory.Root));
+
+        // Running from inside a backend worktree auto-detects it before dev.local.json.
+        var nestedCwd = Path.Combine(explicitBackend, "src", "WebApi");
+        Assert.Equal(explicitBackend, Program.ResolveBackend(tooling, null, local.Backend, nestedCwd));
     }
 
     [Theory]
@@ -138,14 +118,14 @@ public class CliAndBuildTests
         using var directory = new TemporaryDirectory();
         directory.Write($"{relativeBackend}/src/WebApi/WebAPI.csproj", "");
         var tooling = Path.Combine(directory.Root, "tooling");
-        Assert.Equal(Path.GetFullPath(Path.Combine(directory.Root, relativeBackend)), Program.ResolveBackend(tooling, null, null));
+        Assert.Equal(Path.GetFullPath(Path.Combine(directory.Root, relativeBackend)), Program.ResolveBackend(tooling, null, null, directory.Root));
     }
 
     [Fact]
     public void MissingBackendExplainsBothWaysToSelectOne()
     {
         using var directory = new TemporaryDirectory();
-        var exception = Assert.Throws<CliException>(() => Program.ResolveBackend(Path.Combine(directory.Root, "tooling"), null, null));
+        var exception = Assert.Throws<CliException>(() => Program.ResolveBackend(Path.Combine(directory.Root, "tooling"), null, null, directory.Root));
         Assert.Contains("--backend <path>", exception.Message);
         Assert.Contains("dev.local.example.json", exception.Message);
     }
@@ -212,8 +192,6 @@ public class CliAndBuildTests
         Assert.True(options.Has("--detach"));
         Assert.True(options.Json);
         Assert.Equal(90, options.WaitTimeoutSeconds);
-        Assert.Contains("--Emsmart:Profile=api", Program.UpArguments(options, "."));
-        Assert.Contains("--Emsmart:IncludeFrontend=false", Program.UpArguments(options, "."));
         Assert.Equal(15, CliOptions.Parse(["up", "--wait-timeout", "15"]).WaitTimeoutSeconds);
     }
 

@@ -18,6 +18,7 @@ internal sealed class DotnetProjects(ProcessRunner processes, string toolingRoot
         ["api"] = "src/WebApi/WebAPI.csproj",
         ["worker"] = "src/WorkerApp/WorkerApp.csproj",
         ["br"] = "src/BillingRules/BillingRules.WorkerApp/BillingRules.WorkerApp.csproj",
+        ["audit"] = "development/audit-inbox/AuditInbox.csproj",
         ["seeder"] = "tools/EMSmart.Seeder/EMSmart.Seeder.csproj"
     };
 
@@ -107,10 +108,24 @@ internal sealed class DotnetProjects(ProcessRunner processes, string toolingRoot
         return noRestore ? [.. command, "--no-restore"] : command;
     }
 
+    internal static bool AuditInboxStale(string toolingRoot)
+    {
+        var dll = LocalStack.AuditInboxDll(toolingRoot);
+        if (!File.Exists(dll))
+        {
+            return true;
+        }
+        var dllTime = File.GetLastWriteTimeUtc(dll);
+        var dir = Path.Combine(toolingRoot, "development", "audit-inbox");
+        return Directory.EnumerateFiles(dir).Any(file =>
+            Path.GetExtension(file) is ".cs" or ".csproj" && File.GetLastWriteTimeUtc(file) > dllTime);
+    }
+
     private async Task<BuildResult> BuildProjectAsync(string name, bool withMigrations, bool noRestore)
     {
         var seeder = name == "seeder";
-        var root = seeder ? toolingRoot : backend;
+        var toolingProject = seeder || name == "audit";
+        var root = toolingProject ? toolingRoot : backend;
         var project = Path.Combine(root, BuildTargets[name]);
         var sameBackend = !seeder || SeederStampMatches(toolingRoot, backend);
         var stamp = Path.Combine(toolingRoot, SeederStamp);
@@ -162,30 +177,59 @@ internal sealed class DotnetProjects(ProcessRunner processes, string toolingRoot
             diagnostics.ErrorCount, diagnostics.WarningCount);
     }
 
-    internal static string[] UpBuildTargets(CliOptions options)
+    internal static string[] UpBuildTargets(CliOptions options, IEnumerable<string>? serviceNames = null)
     {
+        if (serviceNames is not null)
+        {
+            var mapped = new List<string>();
+            foreach (var name in serviceNames)
+            {
+                var target = name switch
+                {
+                    "api" => "api",
+                    "worker-app" => "worker",
+                    "billing-rules-worker" => "br",
+                    "audit-inbox" => "audit",
+                    _ => null
+                };
+                if (target is not null && !mapped.Contains(target))
+                {
+                    mapped.Add(target);
+                }
+            }
+            return [.. mapped];
+        }
+
         var targets = new List<string> { "api" };
+        if (!options.Has("--no-audit"))
+        {
+            targets.Add("audit");
+        }
         if (!string.IsNullOrWhiteSpace(options.Value("--worker-queue")) ||
             !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("Emsmart__WorkerQueueId")))
         {
             targets.Add("worker");
         }
-        if (!options.Has("--only") && !options.Has("--no-billing-rules"))
+        if ((options.Has("--with-billing-rules") || options.Has("--full")) && !options.Has("--no-billing-rules"))
         {
             targets.Add("br");
         }
         return [.. targets];
     }
 
-    public async Task PreBuildForUpAsync(CliOptions options)
+    public async Task PreBuildForUpAsync(CliOptions options, IEnumerable<string>? serviceNames = null)
     {
         if (options.Has("--no-build"))
         {
             return;
         }
         var withMigrations = options.Has("--with-migrations");
-        foreach (var target in UpBuildTargets(options))
+        foreach (var target in UpBuildTargets(options, serviceNames))
         {
+            if (target == "audit" && !AuditInboxStale(toolingRoot))
+            {
+                continue;
+            }
             output.Info($"Pre-building {target} (SkipMigrations={Program.SkipMigrations(options)})...");
             var build = await BuildProjectAsync(target, withMigrations, noRestore: false);
             if (!build.Ok)

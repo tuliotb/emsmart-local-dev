@@ -5,6 +5,10 @@ namespace EMSmart.LocalCli;
 internal sealed class DatabaseCommands(string backend, Postgres postgres, MigrationCache cache, Floci floci,
     ConsoleOutput output, CancellationToken cancellationToken)
 {
+    internal string Backend => backend;
+    internal MigrationCache Cache => cache;
+    internal Floci Floci => floci;
+
     public async Task<int> RunAsync(CliOptions options)
     {
         var db = options.Database;

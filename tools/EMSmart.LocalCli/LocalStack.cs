@@ -1,0 +1,877 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Text.Json;
+
+namespace EMSmart.LocalCli;
+
+internal sealed record ServiceRecord(string Name, int Pid, string? Url, string? HealthUrl, string LogPath, string? QueueId = null);
+
+internal sealed record StackState(string Backend, string Db, DateTimeOffset StartedAt, ServiceRecord[] Services, bool PublishAuditLogs = true);
+
+internal sealed record ServiceSpec(string Name, string[] Command, string WorkingDirectory, IReadOnlyDictionary<string, string> Environment,
+    int? Port, string? Url, string? HealthUrl, string? QueueId = null);
+
+internal sealed class LocalStack(string stateDirectory, ProcessRunner processes, ConsoleOutput output, Func<int[], bool>? portsInUse = null)
+{
+    private const string ApiUrl = "http://127.0.0.1:5001";
+    private const string AuditInboxUrl = "http://127.0.0.1:5088";
+    private const string BillingRulesUrl = "http://127.0.0.1:5002";
+    private const string FrontendUrl = "http://localhost:4200";
+    private static readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+    private static readonly TimeSpan _pollInterval = TimeSpan.FromMilliseconds(250);
+    private readonly string _statePath = Path.Combine(stateDirectory, "stack.json");
+    private readonly string _logsDirectory = Path.Combine(stateDirectory, "logs");
+    private readonly Func<int[], bool> _portsInUse = portsInUse ?? PortsInUse;
+
+    internal static string StateDirectory()
+    {
+        var migrations = Path.TrimEndingDirectorySeparator(MigrationCache.DefaultDirectory());
+        return Path.GetDirectoryName(migrations) ?? migrations;
+    }
+
+    internal static string ApiDll(string backend) =>
+        Path.Combine(backend, "src", "WebApi", "bin", "Debug", "net8.0", "EMSmartApi.WebApi.dll");
+
+    internal static string WorkerDll(string backend) =>
+        Path.Combine(backend, "src", "WorkerApp", "bin", "Debug", "net8.0", "WorkerApp.dll");
+
+    internal static string BillingRulesDll(string backend) =>
+        Path.Combine(backend, "src", "BillingRules", "BillingRules.WorkerApp", "bin", "Debug", "net8.0", "BillingRules.WorkerApp.dll");
+
+    internal static string AuditInboxDll(string toolingRoot) =>
+        Path.Combine(toolingRoot, "development", "audit-inbox", "bin", "Debug", "net8.0", "AuditInbox.dll");
+
+    internal static string? ResolveFrontendPath(CliOptions options, string toolingRoot, string backend, Program.LocalSettings? local)
+    {
+        if (options.Has("--no-frontend"))
+        {
+            return null;
+        }
+        var explicitPath = options.Value("--frontend");
+        if (!string.IsNullOrWhiteSpace(explicitPath))
+        {
+            return Path.GetFullPath(explicitPath);
+        }
+        if (!options.Has("--full"))
+        {
+            return null;
+        }
+        if (!string.IsNullOrWhiteSpace(local?.Frontend))
+        {
+            return Path.GetFullPath(local.Frontend, toolingRoot);
+        }
+        var backendLocal = Program.ReadLocalSettings(backend);
+        if (!string.IsNullOrWhiteSpace(backendLocal?.Frontend))
+        {
+            return Path.GetFullPath(backendLocal.Frontend, backend);
+        }
+        return null;
+    }
+
+    internal static ServiceSpec[] PlanServices(CliOptions options, string backend, string toolingRoot, string db, Program.LocalSettings? local)
+    {
+        var includeAudit = !options.Has("--no-audit");
+        var workerQueue = options.Value("--worker-queue") is { Length: > 0 } q
+            ? q
+            : Environment.GetEnvironmentVariable("Emsmart__WorkerQueueId") is { Length: > 0 } envQ
+                ? envQ
+                : null;
+        var includeBr = (options.Has("--with-billing-rules") || options.Has("--full")) && !options.Has("--no-billing-rules");
+        var frontendPath = ResolveFrontendPath(options, toolingRoot, backend, local);
+
+        var specs = new List<ServiceSpec>();
+        if (includeAudit)
+        {
+            specs.Add(new ServiceSpec(
+                "audit-inbox",
+                ["dotnet", AuditInboxDll(toolingRoot)],
+                Path.Combine(toolingRoot, "development", "audit-inbox"),
+                AppEnvironment.BuildAuditInboxEnvironment(backend, db),
+                AppEnvironment.AuditInboxPort,
+                AuditInboxUrl,
+                $"{AuditInboxUrl}/health"));
+        }
+
+        var apiDir = Path.Combine(backend, "src", "WebApi");
+        specs.Add(new ServiceSpec(
+            "api",
+            ["dotnet", ApiDll(backend)],
+            apiDir,
+            AppEnvironment.BuildAppEnvironment("api", backend, apiDir, db, AppEnvironment.ApiPort, includeAudit),
+            AppEnvironment.ApiPort,
+            ApiUrl,
+            $"{ApiUrl}/_health/ready"));
+
+        if (workerQueue is not null)
+        {
+            AppEnvironment.RequireValidWorkerQueue(backend, db, workerQueue);
+            var workerDir = Path.Combine(backend, "src", "WorkerApp");
+            specs.Add(new ServiceSpec(
+                "worker-app",
+                ["dotnet", WorkerDll(backend)],
+                workerDir,
+                AppEnvironment.BuildAppEnvironment("worker-app", backend, workerDir, db, port: null, includeAudit, workerQueue),
+                Port: null,
+                Url: null,
+                HealthUrl: null,
+                QueueId: workerQueue));
+        }
+
+        if (includeBr)
+        {
+            var brDir = Path.Combine(backend, "src", "BillingRules", "BillingRules.WorkerApp");
+            specs.Add(new ServiceSpec(
+                "billing-rules-worker",
+                ["dotnet", BillingRulesDll(backend)],
+                brDir,
+                AppEnvironment.BuildAppEnvironment("billing-rules-worker", backend, brDir, db, AppEnvironment.BillingRulesPort, includeAudit),
+                AppEnvironment.BillingRulesPort,
+                BillingRulesUrl,
+                $"{BillingRulesUrl}/_health/ready"));
+        }
+
+        if (frontendPath is not null)
+        {
+            var ngJs = Path.Combine(frontendPath, "node_modules", "@angular", "cli", "bin", "ng.js");
+            if (!File.Exists(ngJs))
+            {
+                throw new CliException($"Could not find Angular CLI at '{ngJs}'. Run npm install in '{frontendPath}' first.");
+            }
+            specs.Add(new ServiceSpec(
+                "frontend",
+                ["node", "--max-old-space-size=8192", ngJs, "serve", "--configuration", "local-full-stack"],
+                frontendPath,
+                new Dictionary<string, string>(StringComparer.Ordinal),
+                AppEnvironment.FrontendPort,
+                FrontendUrl,
+                $"http://127.0.0.1:{AppEnvironment.FrontendPort}/"));
+        }
+
+        return [.. specs];
+    }
+
+    public async Task<int> UpAsync(CliOptions options, string backend, string toolingRoot, Program.LocalSettings? local,
+        Postgres postgres, DatabaseCommands database, DotnetProjects projects, CancellationToken cancellationToken)
+    {
+        var db = options.Database;
+        await EnsureContainersRunningAsync(toolingRoot, postgres, cancellationToken);
+        await EnsureDatabaseInitializedAsync(options, db, postgres, database);
+
+        var specs = PlanServices(options, backend, toolingRoot, db, local);
+        await projects.PreBuildForUpAsync(options, specs.Select(s => s.Name).ToArray());
+
+        foreach (var spec in specs.Where(s => s.Command[0] == "dotnet"))
+        {
+            var dll = spec.Command[1];
+            if (!File.Exists(dll))
+            {
+                throw new CliException($"Missing built assembly '{dll}'. Re-run without --no-build.");
+            }
+        }
+
+        var ports = specs.Where(s => s.Port is int).Select(s => s.Port!.Value).ToArray();
+        if (options.Has("--detach"))
+        {
+            return await UpDetachedAsync(options, backend, db, specs, ports, cancellationToken);
+        }
+        return await UpForegroundAsync(options, backend, db, specs, ports, cancellationToken);
+    }
+
+    private async Task EnsureContainersRunningAsync(string toolingRoot, Postgres postgres, CancellationToken cancellationToken)
+    {
+        var running = await postgres.RunningContainersAsync();
+        if (Doctor.RequiredContainers.All(running.Contains))
+        {
+            return;
+        }
+        var composeFile = Path.Combine(toolingRoot, "development", "local-development", "docker-compose.yml");
+        output.Info("Starting local Docker containers (Postgres, Redis, Floci, Grafana/Loki/Tempo)...");
+        var result = await processes.RunAsync(["docker", "compose", "-f", composeFile, "up", "-d"], toolingRoot, timeoutSeconds: 120);
+        if (!result.Ok)
+        {
+            throw new CliException($"docker compose up failed (exit {result.ExitCode}): {Program.Tail(result.Output.Trim(), 1500)}");
+        }
+
+        var wait = Stopwatch.StartNew();
+        while (wait.Elapsed < TimeSpan.FromSeconds(30))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                if (await postgres.ExistsAsync("postgres"))
+                {
+                    return;
+                }
+            }
+            catch (CliException)
+            {
+                // Postgres is still booting.
+            }
+            await Task.Delay(500, cancellationToken);
+        }
+        throw new CliException("Postgres container started but did not become ready within 30s.");
+    }
+
+    private async Task EnsureDatabaseInitializedAsync(CliOptions options, string db, Postgres postgres, DatabaseCommands database)
+    {
+        if (await postgres.ExistsAsync(db) && await postgres.HasTablesAsync(db))
+        {
+            return;
+        }
+        Postgres.RequireLocalScratchDatabase(db);
+        output.Info($"Database '{db}' does not exist yet; running db-init...");
+        var initOptions = CliOptions.Parse(["db-init", "--db", db]);
+        var quietOutput = new ConsoleOutput(json: false, TextWriter.Null, Console.Error);
+        var initRunner = new DatabaseCommands(database.Backend, postgres, database.Cache, database.Floci, quietOutput, CancellationToken.None);
+        await initRunner.RunAsync(initOptions);
+    }
+
+    private async Task<int> UpDetachedAsync(CliOptions options, string backend, string db, ServiceSpec[] specs, int[] ports,
+        CancellationToken cancellationToken)
+    {
+        using var stackLock = Lock();
+        EnsureNotRunning(ports);
+        File.Delete(_statePath);
+        Directory.CreateDirectory(_logsDirectory);
+
+        var timer = Stopwatch.StartNew();
+        var started = new List<ServiceRecord>();
+        var publishAudit = specs.Any(s => s.Name == "audit-inbox");
+        try
+        {
+            foreach (var spec in specs)
+            {
+                var logPath = LogPathFor(spec.Name);
+                var pid = StartDetachedProcess(spec, logPath);
+                started.Add(new ServiceRecord(spec.Name, pid, spec.Url, spec.HealthUrl, logPath, spec.QueueId));
+            }
+
+            var state = new StackState(Path.GetFullPath(backend), db, DateTimeOffset.UtcNow, [.. started], publishAudit);
+            WriteState(state);
+
+            var timeout = TimeSpan.FromSeconds(options.WaitTimeoutSeconds);
+            foreach (var record in started)
+            {
+                if (record.HealthUrl is not null)
+                {
+                    await WaitForHttpReadyAsync(record, timeout, cancellationToken);
+                }
+                else
+                {
+                    await WaitForAliveAsync(record, TimeSpan.FromMilliseconds(1500), cancellationToken);
+                }
+            }
+        }
+        catch
+        {
+            StopRecords(started);
+            File.Delete(_statePath);
+            throw;
+        }
+
+        var readySeconds = Program.Seconds(timer);
+        var api = started.First(s => s.Name == "api");
+        var worker = started.FirstOrDefault(s => s.Name == "worker-app");
+        var audit = started.FirstOrDefault(s => s.Name == "audit-inbox");
+        var summary = $"API ready at {api.Url} in {readySeconds}s (db={db}" +
+            (worker is not null ? $", worker={worker.QueueId}" : "") +
+            (audit is not null ? $", audit={audit.Url}" : "") +
+            ").";
+        output.Result(new
+        {
+            ok = true,
+            url = api.Url,
+            auditUrl = audit?.Url,
+            db,
+            backend = Path.GetFullPath(backend),
+            workerQueue = worker?.QueueId,
+            readySeconds,
+            services = started.Select(s => new { s.Name, s.Pid, s.Url, s.QueueId, s.LogPath })
+        }, summary);
+        return 0;
+    }
+
+    private async Task<int> UpForegroundAsync(CliOptions options, string backend, string db, ServiceSpec[] specs, int[] ports,
+        CancellationToken cancellationToken)
+    {
+        using (var stackLock = Lock())
+        {
+            EnsureNotRunning(ports);
+            File.Delete(_statePath);
+            Directory.CreateDirectory(_logsDirectory);
+        }
+
+        var children = new List<(ServiceRecord Record, Process Process, StreamWriter Log)>();
+        var publishAudit = specs.Any(s => s.Name == "audit-inbox");
+        var writeLock = new object();
+        try
+        {
+            foreach (var spec in specs)
+            {
+                var logPath = LogPathFor(spec.Name);
+                var writer = new StreamWriter(new FileStream(logPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite)) { AutoFlush = true };
+                var process = StartForegroundProcess(spec, line =>
+                {
+                    lock (writeLock)
+                    {
+                        writer.WriteLine(line);
+                        Console.Error.WriteLine($"[{spec.Name}] {line}");
+                    }
+                });
+                children.Add((new ServiceRecord(spec.Name, process.Id, spec.Url, spec.HealthUrl, logPath, spec.QueueId), process, writer));
+            }
+
+            var records = children.Select(c => c.Record).ToArray();
+            WriteState(new StackState(Path.GetFullPath(backend), db, DateTimeOffset.UtcNow, records, publishAudit));
+
+            var timeout = TimeSpan.FromSeconds(options.WaitTimeoutSeconds);
+            foreach (var record in records)
+            {
+                if (record.HealthUrl is not null)
+                {
+                    await WaitForHttpReadyAsync(record, timeout, cancellationToken);
+                }
+            }
+
+            output.Info($"Local stack ready (db={db}, api={ApiUrl}" +
+                (publishAudit ? $", audit={AuditInboxUrl}" : "") +
+                "). Ctrl+C stops all services.");
+
+            var exitTasks = children.Select(c => c.Process.WaitForExitAsync(cancellationToken)).ToArray();
+            await Task.WhenAny(exitTasks);
+            return 0;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return 0;
+        }
+        finally
+        {
+            output.Info("Stopping local services...");
+            foreach (var (record, process, writer) in children)
+            {
+                StopProcess(process);
+                process.Dispose();
+                writer.Dispose();
+            }
+            File.Delete(_statePath);
+        }
+    }
+
+    public async Task<int> DownAsync(bool dropDb, Postgres postgres)
+    {
+        using var stackLock = Lock();
+        var state = ReadState();
+        var timer = Stopwatch.StartNew();
+        var activePorts = state?.Services.Where(s => s.Url is not null).Select(s => new Uri(s.Url!).Port).Distinct().ToArray()
+            ?? [AppEnvironment.ApiPort, AppEnvironment.AuditInboxPort, AppEnvironment.BillingRulesPort];
+
+        if (state is null)
+        {
+            if (_portsInUse(activePorts))
+            {
+                throw new CliException($"Ports ({string.Join(", ", activePorts)}) are in use without a recorded stack. Stop the running process manually.");
+            }
+            output.Result(new { ok = true, alreadyStopped = true }, "Local stack is already stopped.");
+            return 0;
+        }
+
+        StopRecords(state.Services);
+        File.Delete(_statePath);
+
+        var wait = Stopwatch.StartNew();
+        while (_portsInUse(activePorts) && wait.Elapsed < TimeSpan.FromSeconds(10))
+        {
+            await Task.Delay(_pollInterval);
+        }
+        var portsFree = !_portsInUse(activePorts);
+
+        var droppedDb = false;
+        if (dropDb)
+        {
+            var dropOptions = CliOptions.Parse(["db-drop", "--db", state.Db, "--yes"]);
+            var validated = Program.ValidateDropTarget(dropOptions);
+            await postgres.RequireRunningAsync();
+            if (await postgres.ExistsAsync(validated))
+            {
+                var marker = await postgres.MarkerAsync(validated);
+                if (marker != Postgres.TargetMarker)
+                {
+                    throw new CliException($"{validated} does not have the {Postgres.TargetMarker} marker. Refusing to drop it.");
+                }
+                await postgres.DropDatabaseAsync(validated);
+                droppedDb = true;
+            }
+        }
+
+        var elapsedSeconds = Program.Seconds(timer);
+        output.Result(new
+        {
+            ok = true,
+            stopped = state.Services.Select(s => new { s.Name, s.Pid }),
+            db = state.Db,
+            droppedDb,
+            elapsedSeconds,
+            portsFree
+        }, $"Stopped {state.Services.Length} service(s) in {elapsedSeconds}s." +
+            (droppedDb ? $" Dropped database '{state.Db}'." : "") +
+            (portsFree ? "" : " Some ports are still releasing."));
+        return 0;
+    }
+
+    public async Task<int> StatusAsync(bool json)
+    {
+        var state = ReadState();
+        if (state is null)
+        {
+            output.Result(new { ok = true, running = false, services = Array.Empty<object>() }, "Local stack is not running.");
+            return 0;
+        }
+
+        var items = new List<object>();
+        var lines = new List<string> { $"db: {state.Db}  backend: {state.Backend}  started: {state.StartedAt:HH:mm:ss}Z" };
+        using var http = CreateHealthClient(TimeSpan.FromSeconds(2));
+        foreach (var service in state.Services)
+        {
+            var alive = IsProcessAlive(service.Pid);
+            var healthy = alive && (service.HealthUrl is null || await IsHealthyAsync(http, service.HealthUrl));
+            var status = !alive ? "stopped" : (healthy ? "healthy" : "unhealthy");
+            items.Add(new { service.Name, service.Pid, status, service.Url, service.QueueId, service.LogPath });
+            lines.Add($"  {service.Name,-22} {status,-10} pid={service.Pid}" +
+                (service.Url is not null ? $"  {service.Url}" : "") +
+                (service.QueueId is not null ? $"  queue={service.QueueId}" : ""));
+        }
+
+        var running = state.Services.Any(s => IsProcessAlive(s.Pid));
+        output.Result(new { ok = true, running, db = state.Db, backend = state.Backend, startedAt = state.StartedAt, services = items },
+            string.Join(Environment.NewLine, lines));
+        return 0;
+    }
+
+    public async Task<int> SwitchWorkerQueueAsync(string queueId, DotnetProjects? projects, CancellationToken cancellationToken)
+    {
+        using var stackLock = Lock();
+        var state = ReadState() ?? throw new CliException("No local stack is running. Start one first with e2 up --detach.");
+        AppEnvironment.RequireValidWorkerQueue(state.Backend, state.Db, queueId);
+
+        var timer = Stopwatch.StartNew();
+        var existing = state.Services.FirstOrDefault(s => s.Name == "worker-app");
+        if (existing is not null)
+        {
+            StopRecords([existing]);
+        }
+
+        var dll = WorkerDll(state.Backend);
+        if (!File.Exists(dll) && projects is not null)
+        {
+            output.Info("Building worker (SkipMigrations=true)...");
+            var buildOptions = CliOptions.Parse(["build", "worker", "--backend", state.Backend]);
+            var buildExit = await projects.BuildAsync(buildOptions);
+            if (buildExit != 0)
+            {
+                throw new CliException("WorkerApp build failed.");
+            }
+        }
+        if (!File.Exists(dll))
+        {
+            throw new CliException($"Missing built assembly '{dll}'. Run e2 build worker first.");
+        }
+
+        var workerDir = Path.Combine(state.Backend, "src", "WorkerApp");
+        var spec = new ServiceSpec(
+            "worker-app",
+            ["dotnet", dll],
+            workerDir,
+            AppEnvironment.BuildAppEnvironment("worker-app", state.Backend, workerDir, state.Db, port: null, state.PublishAuditLogs, queueId),
+            Port: null,
+            Url: null,
+            HealthUrl: null,
+            QueueId: queueId);
+
+        Directory.CreateDirectory(_logsDirectory);
+        var logPath = LogPathFor("worker-app");
+        var pid = StartDetachedProcess(spec, logPath);
+        var record = new ServiceRecord("worker-app", pid, Url: null, HealthUrl: null, logPath, queueId);
+        await WaitForAliveAsync(record, TimeSpan.FromMilliseconds(1500), cancellationToken);
+
+        var updated = state.Services.Where(s => s.Name != "worker-app").Append(record).ToArray();
+        WriteState(state with { Services = updated });
+
+        var elapsedSeconds = Program.Seconds(timer);
+        output.Result(new { ok = true, workerQueue = queueId, pid, logPath, elapsedSeconds },
+            $"Switched worker-app to '{queueId}' (pid {pid}) in {elapsedSeconds}s.");
+        return 0;
+    }
+
+    public int ConsoleLogs(string service, int limit, string? grep, bool json)
+    {
+        if (!Directory.Exists(_logsDirectory))
+        {
+            throw new CliException($"No console log files found in '{_logsDirectory}'. Start the stack with e2 up first.");
+        }
+
+        var files = string.Equals(service, "all", StringComparison.OrdinalIgnoreCase)
+            ? Directory.EnumerateFiles(_logsDirectory, "*.log").Order(StringComparer.Ordinal).ToArray()
+            : [LogPathFor(service)];
+
+        var existing = files.Where(File.Exists).ToArray();
+        if (existing.Length == 0)
+        {
+            throw new CliException($"No console log file found for '{service}'.");
+        }
+
+        var entries = new List<object>();
+        var textLines = new List<string>();
+        foreach (var file in existing)
+        {
+            var name = Path.GetFileNameWithoutExtension(file);
+            var lines = ReadAllLinesShared(file);
+            if (!string.IsNullOrWhiteSpace(grep))
+            {
+                lines = lines.Where(l => l.Contains(grep, StringComparison.OrdinalIgnoreCase)).ToArray();
+            }
+            foreach (var line in lines.TakeLast(limit))
+            {
+                entries.Add(new { service = name, line });
+                textLines.Add(existing.Length > 1 ? $"[{name}] {line}" : line);
+            }
+        }
+
+        output.Result(new { ok = true, source = "console", service, count = entries.Count, entries },
+            textLines.Count == 0 ? "No matching console logs." : string.Join(Environment.NewLine, textLines));
+        return 0;
+    }
+
+    internal static StackState? TryReadRunningState(string stateDirectory)
+    {
+        var state = ReadState(Path.Combine(stateDirectory, "stack.json"));
+        return state is not null && state.Services.Any(s => IsProcessAlive(s.Pid)) ? state : null;
+    }
+
+    private void EnsureNotRunning(int[] ports)
+    {
+        var previous = ReadState();
+        var live = previous?.Services.Where(s => IsProcessAlive(s.Pid)).ToArray() ?? [];
+        if (live.Length > 0 || _portsInUse(ports))
+        {
+            throw new CliException($"A local stack is already running or ports ({string.Join(", ", ports)}) are in use. Run e2 down first, or reuse the running stack.");
+        }
+    }
+
+    private string LogPathFor(string serviceName) => Path.Combine(_logsDirectory, $"{serviceName}.log");
+
+    private static int StartDetachedProcess(ServiceSpec spec, string logPath)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
+        if (OperatingSystem.IsWindows())
+        {
+            return StartDetachedWindows(spec, logPath);
+        }
+
+        // POSIX sh redirects fd 1/2 straight to the log file and execs the target in-place,
+        // keeping the exact child PID with zero parent pipe or relay daemon.
+        var startInfo = new ProcessStartInfo("/bin/sh")
+        {
+            WorkingDirectory = spec.WorkingDirectory,
+            UseShellExecute = false,
+            RedirectStandardInput = false,
+            RedirectStandardOutput = false,
+            RedirectStandardError = false
+        };
+        startInfo.ArgumentList.Add("-c");
+        startInfo.ArgumentList.Add("trap '' HUP; exec \"$@\" > \"$E2_LOG_FILE\" 2>&1 < /dev/null");
+        startInfo.ArgumentList.Add("_");
+        foreach (var arg in spec.Command)
+        {
+            startInfo.ArgumentList.Add(arg);
+        }
+        AppEnvironment.Apply(startInfo, spec.Environment);
+        startInfo.Environment["E2_LOG_FILE"] = logPath;
+
+        using var process = Process.Start(startInfo)
+            ?? throw new CliException($"Failed to launch '{spec.Name}'.");
+        return process.Id;
+    }
+
+    private static int StartDetachedWindows(ServiceSpec spec, string logPath)
+    {
+        var errPath = logPath + ".err";
+        var startInfo = new ProcessStartInfo("powershell")
+        {
+            WorkingDirectory = spec.WorkingDirectory,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        var escapedArgs = string.Join(", ", spec.Command.Skip(1).Select(a => "'" + a.Replace("'", "''") + "'"));
+        var script = $"$p = Start-Process -FilePath '{spec.Command[0].Replace("'", "''")}' " +
+            (spec.Command.Length > 1 ? $"-ArgumentList @({escapedArgs}) " : "") +
+            $"-WorkingDirectory '{spec.WorkingDirectory.Replace("'", "''")}' " +
+            $"-RedirectStandardOutput '{logPath.Replace("'", "''")}' " +
+            $"-RedirectStandardError '{errPath.Replace("'", "''")}' " +
+            "-WindowStyle Hidden -PassThru; Write-Output $p.Id";
+        startInfo.ArgumentList.Add("-NoProfile");
+        startInfo.ArgumentList.Add("-Command");
+        startInfo.ArgumentList.Add(script);
+        AppEnvironment.Apply(startInfo, spec.Environment);
+
+        using var launcher = Process.Start(startInfo) ?? throw new CliException($"Failed to launch '{spec.Name}'.");
+        var stdout = launcher.StandardOutput.ReadToEnd().Trim();
+        var stderr = launcher.StandardError.ReadToEnd().Trim();
+        launcher.WaitForExit(15000);
+        if (!int.TryParse(stdout, out var pid) || pid <= 0)
+        {
+            throw new CliException($"Failed to launch '{spec.Name}': {stderr}");
+        }
+        return pid;
+    }
+
+    private static Process StartForegroundProcess(ServiceSpec spec, Action<string> onLine)
+    {
+        var startInfo = new ProcessStartInfo(spec.Command[0])
+        {
+            WorkingDirectory = spec.WorkingDirectory,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        foreach (var arg in spec.Command.Skip(1))
+        {
+            startInfo.ArgumentList.Add(arg);
+        }
+        AppEnvironment.Apply(startInfo, spec.Environment);
+
+        var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
+        process.OutputDataReceived += (_, e) => { if (e.Data is not null) onLine(e.Data); };
+        process.ErrorDataReceived += (_, e) => { if (e.Data is not null) onLine(e.Data); };
+        if (!process.Start())
+        {
+            throw new CliException($"Failed to launch '{spec.Name}'.");
+        }
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+        return process;
+    }
+
+    private async Task WaitForHttpReadyAsync(ServiceRecord record, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        using var http = CreateHealthClient(TimeSpan.FromSeconds(2));
+        var timer = Stopwatch.StartNew();
+        while (timer.Elapsed < timeout)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!IsProcessAlive(record.Pid))
+            {
+                throw new CliException($"Service '{record.Name}' exited before becoming healthy.{ReadLogTail(record.LogPath)}");
+            }
+            if (await IsHealthyAsync(http, record.HealthUrl!))
+            {
+                return;
+            }
+            await Task.Delay(_pollInterval, cancellationToken);
+        }
+        throw new CliException($"Service '{record.Name}' did not become healthy at {record.HealthUrl} within {(int)timeout.TotalSeconds}s.{ReadLogTail(record.LogPath)}");
+    }
+
+    private static async Task WaitForAliveAsync(ServiceRecord record, TimeSpan settle, CancellationToken cancellationToken)
+    {
+        var timer = Stopwatch.StartNew();
+        while (timer.Elapsed < settle)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!IsProcessAlive(record.Pid))
+            {
+                throw new CliException($"Service '{record.Name}' exited during startup.{ReadLogTail(record.LogPath)}");
+            }
+            await Task.Delay(_pollInterval, cancellationToken);
+        }
+    }
+
+    private static string ReadLogTail(string logPath)
+    {
+        if (!File.Exists(logPath))
+        {
+            return "";
+        }
+        var tail = string.Join(Environment.NewLine, ReadAllLinesShared(logPath).TakeLast(40)).Trim();
+        return tail.Length == 0 ? "" : $"{Environment.NewLine}Last logs ({logPath}):{Environment.NewLine}{Program.Tail(tail, 3000)}";
+    }
+
+    private static string[] ReadAllLinesShared(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        var lines = new List<string>();
+        while (reader.ReadLine() is { } line)
+        {
+            lines.Add(line);
+        }
+        return [.. lines];
+    }
+
+    private static HttpClient CreateHealthClient(TimeSpan timeout) =>
+        new(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false }) { Timeout = timeout };
+
+    private static async Task<bool> IsHealthyAsync(HttpClient http, string url)
+    {
+        try
+        {
+            using var response = await http.GetAsync(url);
+            return response.IsSuccessStatusCode;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void StopRecords(IEnumerable<ServiceRecord> records)
+    {
+        foreach (var record in records)
+        {
+            using var process = GetRunningProcess(record.Pid);
+            if (process is not null)
+            {
+                StopProcess(process);
+            }
+        }
+    }
+
+    private static void StopProcess(Process process)
+    {
+        try
+        {
+            if (process.HasExited)
+            {
+                return;
+            }
+            if (!OperatingSystem.IsWindows())
+            {
+                // Give ASP.NET Core / WorkerApp a brief chance to flush Serilog/OTLP before force-killing.
+                try
+                {
+                    using var term = Process.Start(new ProcessStartInfo("/bin/kill", ["-TERM", process.Id.ToString()])
+                    {
+                        UseShellExecute = false,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true
+                    });
+                    term?.WaitForExit(1000);
+                }
+                catch
+                {
+                    // Fall through to Kill.
+                }
+                if (process.WaitForExit(3000))
+                {
+                    return;
+                }
+            }
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+                process.WaitForExit(5000);
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+        {
+            // Already exited.
+        }
+    }
+
+    private static bool IsProcessAlive(int pid)
+    {
+        using var process = GetRunningProcess(pid);
+        return process is not null;
+    }
+
+    private static Process? GetRunningProcess(int pid)
+    {
+        if (pid <= 0)
+        {
+            return null;
+        }
+        Process? process = null;
+        try
+        {
+            process = Process.GetProcessById(pid);
+            if (!process.HasExited)
+            {
+                return process;
+            }
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
+        {
+            // Not running.
+        }
+        process?.Dispose();
+        return null;
+    }
+
+    private FileStream Lock()
+    {
+        Directory.CreateDirectory(stateDirectory);
+        try
+        {
+            return File.Open(Path.Combine(stateDirectory, "stack.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (IOException)
+        {
+            throw new CliException("Another e2 up, down, or worker command is using the stack state. Wait for it to finish.");
+        }
+    }
+
+    private void WriteState(StackState state)
+    {
+        Directory.CreateDirectory(stateDirectory);
+        var staging = _statePath + ".tmp";
+        File.WriteAllText(staging, JsonSerializer.Serialize(state, _jsonOptions));
+        File.Move(staging, _statePath, overwrite: true);
+    }
+
+    private StackState? ReadState() => ReadState(_statePath);
+
+    private static StackState? ReadState(string statePath) =>
+        File.Exists(statePath) ? JsonSerializer.Deserialize<StackState>(File.ReadAllText(statePath), _jsonOptions) : null;
+
+    internal static bool PortsInUse(params int[] ports)
+    {
+        try
+        {
+            var active = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners();
+            if (active.Any(endpoint => ports.Contains(endpoint.Port)))
+            {
+                return true;
+            }
+        }
+        catch (NetworkInformationException)
+        {
+            // Fall through to direct loopback probe.
+        }
+
+        foreach (var port in ports)
+        {
+            if (CanConnectLoopback(IPAddress.Loopback, port) || CanConnectLoopback(IPAddress.IPv6Loopback, port))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool CanConnectLoopback(IPAddress address, int port)
+    {
+        try
+        {
+            using var client = new System.Net.Sockets.TcpClient(address.AddressFamily);
+            var task = client.ConnectAsync(address, port);
+            return task.Wait(TimeSpan.FromMilliseconds(150)) && client.Connected;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+}

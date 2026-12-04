@@ -9,7 +9,7 @@ internal static class ObservabilityCommands
     private const string LokiUrl = "http://127.0.0.1:3100/loki/api/v1/query_range";
     private const string TempoUrl = "http://127.0.0.1:3000/api/datasources/proxy/uid/tempo";
     private const string ContainerHint = "Run " + Doctor.StartContainersCommand + ".";
-    private const string AuditHint = "Start the stack with e2 up --only api --detach or e2 up.";
+    private const string AuditHint = "Start the stack with e2 up --detach or e2 up.";
     private const long NanosecondsPerSecond = 1_000_000_000;
 
     internal sealed record LogEntry(string Timestamp, string Service, string Message,
@@ -236,7 +236,7 @@ internal static class ObservabilityCommands
         }
 
         var allSessions = options.Has("--all-sessions");
-        var runningStack = allSessions ? null : AspireStack.TryReadRunningState(AspireStack.StateDirectory());
+        var runningStack = allSessions ? null : LocalStack.TryReadRunningState(LocalStack.StateDirectory());
         var db = options.ExplicitDb ?? runningStack?.Db;
         var explicitSince = options.Value("--since");
         string since;
@@ -404,7 +404,7 @@ internal static class ObservabilityCommands
 
     private static async Task<int> AuditAsync(CliOptions options, ConsoleOutput output, CancellationToken cancellationToken)
     {
-        var url = $"http://127.0.0.1:{AspireStack.AuditInboxPort}" + AuditPath(options);
+        var url = $"http://127.0.0.1:{AppEnvironment.AuditInboxPort}" + AuditPath(options);
         using var response = await GetJsonAsync(url, "Audit Inbox", AuditHint, cancellationToken);
         var payload = response.RootElement;
         if (options.Has("--status"))

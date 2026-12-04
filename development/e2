@@ -1,7 +1,17 @@
 #!/usr/bin/env sh
 set -eu
 
-here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+# Resolve symlinks so ~/.local/bin/e2 -> .../development/e2 works from any directory.
+script="$0"
+while [ -L "$script" ]; do
+    dir=$(CDPATH='' cd -- "$(dirname -- "$script")" && pwd)
+    target=$(readlink "$script")
+    case "$target" in
+        /*) script="$target" ;;
+        *) script="$dir/$target" ;;
+    esac
+done
+here=$(CDPATH='' cd -- "$(dirname -- "$script")" && pwd)
 tool="$here/../tools/EMSmart.LocalCli"
 dll="$tool/bin/Debug/net8.0/e2.dll"
 

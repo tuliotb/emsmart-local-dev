@@ -1,6 +1,6 @@
 # Local audit inbox
 
-Start the stack with `./development/aspire-prototype/run`, then open **audit-inbox** in Aspire or visit <http://localhost:5088>.
+Start the stack with `e2 up --db <db>` (or `e2 up --db <db> --detach`), then open <http://127.0.0.1:5088> or query via `e2 audit`.
 
 The inbox consumes the selected target's `audit-queue` in Floci. It saves messages and decoded audit records to SQLite before deleting messages from SQS. It does not call the production audit service. The application's existing History screens still use that service; use this page to inspect local publishing.
 
@@ -22,7 +22,7 @@ The consumer accepts single `AuditLogMessage` payloads, `BatchedAuditLogMessages
 
 ## Local publishing
 
-EMSmartCommon normally skips audit publishing in `Development`. In Floci mode the AppHost sets both `LocalDevelopment:Enabled` and `LocalDevelopment:PublishAuditLogs`. The E2 audit-service registration supplies a dedicated environment object to that service to bypass its Development-only suppression. The real host environment stays `Development`; the shared audit generation and queue publishing code still run.
+EMSmartCommon normally skips audit publishing in `Development`. `e2 up` sets both `LocalDevelopment:Enabled` and `LocalDevelopment:PublishAuditLogs` (unless `--no-audit` is passed). The E2 audit-service registration supplies a dedicated environment object to that service to bypass its Development-only suppression. The real host environment stays `Development`; the shared audit generation and queue publishing code still run.
 
 This opt-in applies to the API and workers that use `AddAuditLogServices`. Ordinary Development runs keep their existing behavior. Real AWS mode does not register the inbox or enable this opt-in. The inbox itself only accepts HTTP loopback queue URLs on Floci's port 4566.
 
@@ -38,7 +38,7 @@ The inbox is the local consumer, not a passive queue browser. Only run one consu
 
 ## Checks
 
-The inbox uses the same .NET 10 SDK as the AppHost. From `development/audit-inbox`:
+The inbox uses the .NET 8 SDK. From `development/audit-inbox`:
 
 ```sh
 dotnet build

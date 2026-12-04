@@ -8,14 +8,14 @@ internal static class Doctor
 {
     internal const string StartContainersCommand = "docker compose -f development/local-development/docker-compose.yml up -d";
 
-    private static readonly string[] _containers = [Postgres.Container, "local-development-cache-1",
+    internal static readonly string[] RequiredContainers = [Postgres.Container, "local-development-cache-1",
         "local-development-aws-1", "local-development-otel-1"];
 
     private static readonly (string Name, Regex Command)[] _processPatterns =
     [
-        ("aspire", new(@"AspirePrototype\.AppHost|aspire-prototype", RegexOptions.IgnoreCase)),
-        ("api", new(@"WebApi\.(?:dll|exe)|src[/\\]WebApi", RegexOptions.IgnoreCase)),
+        ("api", new(@"EMSmartApi\.WebApi\.dll|WebApi\.(?:dll|exe)|src[/\\]WebApi", RegexOptions.IgnoreCase)),
         ("audit-inbox", new(@"[/\\]AuditInbox(?:\.dll|\.exe)?(?:[""\s]|$)", RegexOptions.IgnoreCase)),
+        ("billing-rules", new(@"BillingRules\.WorkerApp\.(?:dll|exe)|BillingRules\.WorkerApp", RegexOptions.IgnoreCase)),
         ("worker", new(@"WorkerApp\.(?:dll|exe)|src[/\\]WorkerApp", RegexOptions.IgnoreCase)),
         ("frontend", new(@"@angular[/\\]cli[/\\]bin[/\\]ng\.js|\bng serve", RegexOptions.IgnoreCase))
     ];
@@ -72,7 +72,7 @@ internal static class Doctor
         MigrationCache cache, ConsoleOutput output)
     {
         var running = await postgres.RunningContainersAsync();
-        var containers = _containers.ToDictionary(name => name, running.Contains);
+        var containers = RequiredContainers.ToDictionary(name => name, running.Contains);
         var hashes = MigrationCache.Hashes(backend);
         var template = MigrationCache.TemplateName(hashes, skipBr: false);
         var cacheReport = new Dictionary<string, object>

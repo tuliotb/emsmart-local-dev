@@ -45,6 +45,8 @@ services:
       - '127.0.0.1:3100:3100'
     volumes:
       - otel:/data
+      - ./grafana/provisioning/dashboards/emsmart.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/emsmart.yaml:ro
+      - ./grafana/dashboards:/otel-lgtm/emsmart-dashboards:ro
 
 volumes:
   db:
