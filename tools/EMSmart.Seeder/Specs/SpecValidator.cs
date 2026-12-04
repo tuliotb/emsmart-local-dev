@@ -102,9 +102,19 @@ public static class SpecValidator
             {
                 throw Error($"{path}.mileage", "Mileage must be nonnegative.");
             }
-            if (encounter.Notes is null || encounter.Diagnoses is null || encounter.Charges is null || encounter.Tags is null)
+            if (encounter.Notes is null || encounter.Diagnoses is null || encounter.Charges is null ||
+                encounter.Credits is null || encounter.Payors is null || encounter.Tags is null)
             {
-                throw Error(path, "Notes, diagnoses, charges and tags must be arrays.");
+                throw Error(path, "Notes, diagnoses, charges, credits, payors and tags must be arrays.");
+            }
+            if (encounter.Payor is not null && encounter.Payors.Count > 0)
+            {
+                throw Error($"{path}.payors", "Specify either 'payor' or 'payors' on an encounter, not both.");
+            }
+            for (var p = 0; p < encounter.Payors.Count; p++)
+            {
+                var payorSpec = encounter.Payors[p] ?? throw Error($"{path}.payors[{p}]", "Expected a payor object.");
+                ValidatePayor(payorSpec, $"{path}.payors[{p}]");
             }
             if (encounter.Notes.Any(note => string.IsNullOrWhiteSpace(note?.Body)))
             {
@@ -114,6 +124,7 @@ public static class SpecValidator
             {
                 throw Error($"{path}.diagnoses", "Each diagnosis needs a code or description.");
             }
+            var chargeKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (var j = 0; j < encounter.Charges.Count; j++)
             {
                 var charge = encounter.Charges[j];
@@ -126,7 +137,43 @@ public static class SpecValidator
                 {
                     throw Error($"{path}.charges", "Each charge needs an HCPCS code of up to five characters, positive quantity, and a nonnegative price in dollars and cents.");
                 }
+                if (charge.Key is not null)
+                {
+                    ValidateKey(charge.Key, $"{path}.charges[{j}].key");
+                    if (!chargeKeys.Add(charge.Key))
+                    {
+                        throw Error($"{path}.charges[{j}].key", $"Duplicate charge key '{charge.Key}'.");
+                    }
+                }
                 ValidateEnum<EncounterTransactionStatus>(charge.Status, $"{path}.charges[{j}].status");
+            }
+            if (encounter.Credits.Count > 0 && encounter.Charges.Count == 0)
+            {
+                throw Error($"{path}.credits", "Credits require at least one charge on the encounter.");
+            }
+            for (var c = 0; c < encounter.Credits.Count; c++)
+            {
+                var credit = encounter.Credits[c];
+                if (credit is null || credit.Amount <= 0 || credit.Amount > 21474836.47m ||
+                    decimal.Round(credit.Amount, 2) != credit.Amount)
+                {
+                    throw Error($"{path}.credits[{c}].amount", "Each credit needs a positive amount in dollars and cents.");
+                }
+                ValidateEnum<CreditAdjustmentType>(credit.Type, $"{path}.credits[{c}].type");
+                ValidateEnum<EncounterTransactionStatus>(credit.Status, $"{path}.credits[{c}].status");
+                ValidatePayor(credit.Payor, $"{path}.credits[{c}].payor");
+                if (credit.Description is { } desc && (string.IsNullOrWhiteSpace(desc) || desc.Length > 32))
+                {
+                    throw Error($"{path}.credits[{c}].description", "Credit description must be 1 to 32 characters.");
+                }
+                if (credit.ChargeKey is { } chargeKey && !chargeKeys.Contains(chargeKey))
+                {
+                    throw Error($"{path}.credits[{c}].chargeKey", $"Unknown chargeKey '{chargeKey}'. Declare a matching key on an encounter charge.");
+                }
+                if (credit.DenialCodes is null || credit.DenialCodes.Any(code => string.IsNullOrWhiteSpace(code) || code.Length > 16))
+                {
+                    throw Error($"{path}.credits[{c}].denialCodes", "Denial codes must be an array of 1 to 16 character codes.");
+                }
             }
             if (encounter.Tags.Any(tag => string.IsNullOrWhiteSpace(tag) || tag.Length > 128 ||
                     tag.StartsWith(PinTagPrefix, StringComparison.OrdinalIgnoreCase) ||

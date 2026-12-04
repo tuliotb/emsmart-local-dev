@@ -41,6 +41,36 @@ public sealed class SpecValidatorTests
         Assert.Single(spec.Entities);
     }
 
+    [Fact]
+    public void AcceptsMultiPayorsAndCreditsWithDenialCodes()
+    {
+        var spec = SpecValidator.Parse("""
+            {
+              "key": "fin-case",
+              "encounters": [{
+                "status": "Pending",
+                "payors": [
+                  { "name": "Primary Plan", "alias": "Commercial" },
+                  { "name": "Secondary Plan", "alias": "Medicare" }
+                ],
+                "charges": [
+                  { "key": "base", "hcpcs": "A0428", "quantity": 1, "unitPrice": 200.00 },
+                  { "key": "miles", "hcpcs": "A0425", "quantity": 2.6, "unitPrice": 10.00 }
+                ],
+                "credits": [
+                  { "amount": 50.00, "type": "Payment", "chargeKey": "base" },
+                  { "amount": 10.00, "type": "Manual_Contractual_Allowance", "chargeKey": "miles", "denialCodes": ["CO45", "CO97"] }
+                ]
+              }]
+            }
+            """);
+
+        var encounter = Assert.Single(spec.Encounters);
+        Assert.Equal(2, encounter.Payors.Count);
+        Assert.Equal(2, encounter.Credits.Count);
+        Assert.Equal(["CO45", "CO97"], encounter.Credits[1].DenialCodes);
+    }
+
     [Theory]
     [InlineData("""{"key":"test","encounters":[{}],"encoutners":[]}""", "$.encoutners")]
     [InlineData("""{"key":"test","encounters":[{"notes":[{"body":"x","pinnned":true}]}]}""", "$.encounters[0].notes[0].pinnned")]
@@ -48,6 +78,11 @@ public sealed class SpecValidatorTests
     [InlineData("""{"key":"test","encounters":[{"charges":[{"hcpcs":"A0427","status":"Wrong"}]}]}""", "encounters[0].charges[0].status")]
     [InlineData("""{"key":"test","encounters":[{}],"provider":{"state":"ZZ"}}""", "provider.state")]
     [InlineData("""{"key":"test","encounters":[{"payor":{"alias":"invalid"}}]}""", "encounters[0].payor.alias")]
+    [InlineData("""{"key":"test","encounters":[{"payor":{"alias":"Medicare"},"payors":[{"alias":"Commercial"}]}]}""", "encounters[0].payors")]
+    [InlineData("""{"key":"test","encounters":[{"credits":[{"amount":10.00}]}]}""", "encounters[0].credits")]
+    [InlineData("""{"key":"test","encounters":[{"charges":[{"key":"a","hcpcs":"A0428"}],"credits":[{"amount":10.00,"chargeKey":"missing"}]}]}""", "encounters[0].credits[0].chargeKey")]
+    [InlineData("""{"key":"test","encounters":[{"charges":[{"key":"dup","hcpcs":"A0428"},{"key":"dup","hcpcs":"A0425"}]}]}""", "encounters[0].charges[1].key")]
+    [InlineData("""{"key":"test","encounters":[{"charges":[{"hcpcs":"A0428"}],"credits":[{"amount":0}]}]}""", "encounters[0].credits[0].amount")]
     [InlineData("""{"key":"test","entities":[{"type":"Label","linkTo":"missing"}]}""", "entities[0].linkTo")]
     public void RejectsInvalidSpec(string json, string path)
     {

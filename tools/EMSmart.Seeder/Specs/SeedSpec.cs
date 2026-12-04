@@ -31,10 +31,12 @@ public sealed record EncounterSpec
     public string? ChiefComplaint { get; init; }
     public ProviderSpec? Provider { get; init; }
     public PayorSpec? Payor { get; init; }
+    public IReadOnlyList<PayorSpec> Payors { get; init; } = [];
     public PatientSpec? Patient { get; init; }
     public IReadOnlyList<NoteSpec> Notes { get; init; } = [];
     public IReadOnlyList<string> Diagnoses { get; init; } = [];
     public IReadOnlyList<ChargeSpec> Charges { get; init; } = [];
+    public IReadOnlyList<CreditSpec> Credits { get; init; } = [];
     public IReadOnlyList<string> Tags { get; init; } = [];
     public Dictionary<string, JsonElement>? Properties { get; init; }
 }
@@ -48,10 +50,22 @@ public sealed record NoteSpec
 
 public sealed record ChargeSpec
 {
+    public string? Key { get; init; }
     public required string Hcpcs { get; init; }
     public decimal? Quantity { get; init; }
     public decimal? UnitPrice { get; init; }
     public string? Status { get; init; }
+}
+
+public sealed record CreditSpec
+{
+    public required decimal Amount { get; init; }
+    public string? Type { get; init; }
+    public string? Description { get; init; }
+    public string? Status { get; init; }
+    public string? ChargeKey { get; init; }
+    public PayorSpec? Payor { get; init; }
+    public IReadOnlyList<string> DenialCodes { get; init; } = [];
 }
 
 public sealed record EntitySpec

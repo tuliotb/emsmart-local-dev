@@ -155,6 +155,47 @@ public sealed class SpecScenarioTests
         Assert.Equal(expectedChargeType, (await db.ChargeTypes.FindAsync(charge.ChargeTypeId))?.Name);
     }
 
+    [Fact]
+    public async Task AddCreditLinksChargeServiceLineAndDenialCodes()
+    {
+        await using var db = CreateContext();
+        var scenario = await CreateScenarioAsync(db);
+        var provider = new Provider();
+        var payor = await scenario.EnsurePayorAsync(new PayorSpec("Test Payor", "Commercial"), CancellationToken.None);
+        var encounter = new Encounter { Provider = provider, PrimaryPayor = payor, Status = EncounterStatus.Pending };
+        var hcpcs = new HcpcsCode { Code = "A0425" };
+        db.AddRange(encounter, new Charge { HcpcsCode = hcpcs }, new AccountingPeriod { Provider = provider, IsOpen = true });
+        await db.SaveChangesAsync();
+
+        var (chargeTx, chargeTotal) = await scenario.AddChargeAsync(encounter, provider, new ChargeSpec
+        {
+            Key = "miles", Hcpcs = "A0425", Quantity = 2.5m, UnitPrice = 10m
+        }, 1, CancellationToken.None);
+
+        var remaining = await scenario.AddCreditAsync(encounter, provider, payor, new CreditSpec
+        {
+            Amount = 10.00m,
+            Type = "Manual_Contractual_Allowance",
+            ChargeKey = "miles",
+            DenialCodes = ["CO45", "co97"]
+        }, chargeTx, chargeTotal, 2, CancellationToken.None);
+
+        Assert.Equal(1500, remaining);
+        var creditTx = Assert.Single(db.EncounterTransactions, tx => tx.Type == EncounterTransactionType.Credit);
+        Assert.Equal(2, creditTx.Sequence);
+        Assert.Equal(1500, creditTx.BalanceAmount);
+        var attr = Assert.Single(db.GetDbSet<EncounterTransactionCreditAttribute>());
+        Assert.Equal(1000, attr.Amount);
+        Assert.Equal(chargeTx.Id, attr.ChargeEncounterTransactionId);
+        Assert.Equal(payor.Id, attr.PayorId);
+        var line = Assert.Single(db.GetDbSet<EncounterTransactionServiceLine>());
+        Assert.Equal(line.Id, attr.EncounterTransactionServiceLineId);
+        Assert.Equal(chargeTx.Id, line.EncounterChargeTransactionId);
+        var codes = db.GetDbSet<DenialCode>().Select(d => d.Code).OrderBy(c => c).ToArray();
+        Assert.Equal(["CO45", "CO97"], codes);
+        Assert.Equal(2, db.GetDbSet<EncounterTransactionCreditAttributeDenialCode>().Count());
+    }
+
     private static async Task<SpecScenario> CreateScenarioAsync(ApplicationDbContext db)
     {
         var context = new BuilderContext(db, seed: 12345);
@@ -187,7 +228,11 @@ public sealed class SpecScenarioTests
             {
                 typeof(Payor), typeof(PayorType), typeof(PayorFinancialClass), typeof(Charge), typeof(ChargeType), typeof(HcpcsCode),
                 typeof(AccountingPeriod), typeof(Provider), typeof(Encounter), typeof(EncounterTransaction),
-                typeof(EncounterTransactionChargeAttribute), typeof(Patient), typeof(PatientLock), typeof(EncounterFile),
+                typeof(EncounterTransactionChargeAttribute), typeof(EncounterTransactionCreditGroup),
+                typeof(EncounterTransactionCreditAttribute), typeof(EncounterTransactionServiceLine),
+                typeof(EncounterTransactionCreditAttributeDenialCode), typeof(Credit), typeof(CreditType),
+                typeof(DenialCode), typeof(DenialCategory), typeof(EncounterPayor),
+                typeof(Patient), typeof(PatientLock), typeof(EncounterFile),
                 typeof(EncounterTag), typeof(Location), typeof(LocationType), typeof(Track), typeof(Step), typeof(CancelEncounterReason)
             };
             foreach (var type in modelBuilder.Model.GetEntityTypes().Select(entity => entity.ClrType).ToArray())

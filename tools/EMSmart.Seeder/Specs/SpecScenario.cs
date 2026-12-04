@@ -137,7 +137,19 @@ internal sealed class SpecScenario(BuilderContext context, SeedSpec spec) : Mode
     private async Task<Encounter> CreateEncounterAsync(string identity, EncounterSpec fixture, PatientSpec patientSpec, CancellationToken ct)
     {
         var provider = await EnsureProviderAsync(Merge(spec.Provider, fixture.Provider), ct);
-        var payor = await EnsurePayorAsync(Merge(spec.Payor, fixture.Payor), ct);
+        var payors = new List<Payor>();
+        if (fixture.Payors.Count > 0)
+        {
+            foreach (var payorSpec in fixture.Payors)
+            {
+                payors.Add(await EnsurePayorAsync(payorSpec, ct));
+            }
+        }
+        else
+        {
+            payors.Add(await EnsurePayorAsync(Merge(spec.Payor, fixture.Payor), ct));
+        }
+        var payor = payors[0];
         var patient = await EnsurePatientAsync(patientSpec, ct);
 
         var response = FindLookup(Context.GetCreated<ResponseType>(), row => row.Name,
@@ -182,6 +194,10 @@ internal sealed class SpecScenario(BuilderContext context, SeedSpec spec) : Mode
 
         var effectivePayor = encounter.PrimaryPayor ?? payor;
         await new EncounterPayorBuilder(Context).WithEncounter(encounter).WithPayor(effectivePayor).WithOrder(1).Build();
+        for (var p = 1; p < payors.Count; p++)
+        {
+            await new EncounterPayorBuilder(Context).WithEncounter(encounter).WithPayor(payors[p]).WithOrder(p + 1).Build();
+        }
 
         if (fixture.ChiefComplaint is { } complaint)
         {
@@ -208,9 +224,32 @@ internal sealed class SpecScenario(BuilderContext context, SeedSpec spec) : Mode
             await new EncounterDiagnosisBuilder(Context).WithEncounter(encounter).WithDiagnosis(diagnosis).WithOrder(i + 1).Build();
         }
 
+        var chargeTransactions = new List<EncounterTransaction>(fixture.Charges.Count);
+        var chargesByKey = new Dictionary<string, EncounterTransaction>(StringComparer.OrdinalIgnoreCase);
+        var runningBalance = 0;
+        var nextSequence = 1;
         for (var i = 0; i < fixture.Charges.Count; i++)
         {
-            await AddChargeAsync(encounter, encounter.Provider ?? provider, fixture.Charges[i], i + 1, ct);
+            var (tx, chargeTotal) = await AddChargeAsync(encounter, encounter.Provider ?? provider, fixture.Charges[i], nextSequence++, ct);
+            runningBalance += chargeTotal;
+            chargeTransactions.Add(tx);
+            if (fixture.Charges[i].Key is { } chargeKey)
+            {
+                chargesByKey[chargeKey] = tx;
+            }
+        }
+
+        for (var i = 0; i < fixture.Credits.Count; i++)
+        {
+            var creditFixture = fixture.Credits[i];
+            var targetCharge = creditFixture.ChargeKey is { } key
+                ? chargesByKey[key]
+                : chargeTransactions.FirstOrDefault();
+            var creditPayor = creditFixture.Payor is not null
+                ? await EnsurePayorAsync(creditFixture.Payor, ct)
+                : effectivePayor;
+            runningBalance = await AddCreditAsync(
+                encounter, encounter.Provider ?? provider, creditPayor, creditFixture, targetCharge, runningBalance, nextSequence++, ct);
         }
 
         foreach (var tag in fixture.Tags.Distinct(StringComparer.Ordinal))
@@ -369,18 +408,15 @@ internal sealed class SpecScenario(BuilderContext context, SeedSpec spec) : Mode
             Values((nameof(Diagnosis.Description), value), (nameof(Diagnosis.Icd10Code), isCode ? upper : null)), ct: ct);
     }
 
-    internal async Task AddChargeAsync(Encounter encounter, Provider provider, ChargeSpec fixture, int sequence, CancellationToken ct)
+    internal async Task<(EncounterTransaction Transaction, int TotalCents)> AddChargeAsync(
+        Encounter encounter, Provider provider, ChargeSpec fixture, int sequence, CancellationToken ct)
     {
         var code = fixture.Hcpcs.ToUpperInvariant();
         var hcpcs = await Context.DbContext.HcpcsCodes.OrderBy(row => row.Id).FirstOrDefaultAsync(row => row.Code == code, ct) ??
             await new HcpcsCodeBuilder(Context).WithCode(code).WithDescription(code).Build();
         var charge = await Context.DbContext.Charges.OrderBy(row => row.Id).FirstOrDefaultAsync(row => row.HcpcsCodeId == hcpcs.Id, ct) ??
             await new ChargeBuilder(Context).WithHcpcsCode(hcpcs).WithDescription(code).Build();
-        var serviceDate = encounter.DateOfServiceDate ?? Now.Date;
-        var period = await Context.DbContext.AccountingPeriods.OrderBy(row => row.Id)
-            .FirstOrDefaultAsync(row => row.ProviderId == provider.Id && row.IsOpen == true &&
-                (row.StartDate == default || (row.StartDate <= serviceDate && row.EndDate >= serviceDate)), ct) ??
-            await new AccountingPeriodBuilder(Context).WithProvider(provider).ForDate(serviceDate).Open().Build();
+        var period = await EnsureAccountingPeriodAsync(encounter, provider, ct);
 
         var quantity = SpecValidator.ChargeQuantity(fixture);
         var cents = checked((int)((fixture.UnitPrice ?? SpecValidator.DefaultChargeUnitPrice) * 100));
@@ -401,6 +437,170 @@ internal sealed class SpecScenario(BuilderContext context, SeedSpec spec) : Mode
             .WithCharge(charge).WithHcpcs(code).WithQuantity(quantity);
         attribute.BuildWithoutSave().UnitPrice = cents;
         await attribute.Build();
+        return (transaction, total);
+    }
+
+    internal async Task<int> AddCreditAsync(
+        Encounter encounter, Provider provider, Payor payor, CreditSpec fixture,
+        EncounterTransaction? chargeTransaction, int runningBalance, int sequence, CancellationToken ct)
+    {
+        var adjustmentType = SpecValidator.ParseEnum<CreditAdjustmentType>(fixture.Type) ?? CreditAdjustmentType.Payment;
+        var credit = await EnsureCreditAsync(adjustmentType, fixture.Description, ct);
+        var period = await EnsureAccountingPeriodAsync(encounter, provider, ct);
+        var amountCents = checked((int)decimal.Round(fixture.Amount * 100m, 0, MidpointRounding.AwayFromZero));
+        var nextBalance = runningBalance - amountCents;
+        var status = SpecValidator.ParseEnum<EncounterTransactionStatus>(fixture.Status) ?? EncounterTransactionStatus.Posted;
+        var serviceDate = encounter.DateOfServiceDate ?? Now.Date;
+
+        var transaction = await new EncounterTransactionBuilder(Context)
+            .WithEncounter(encounter)
+            .WithSequence(sequence)
+            .WithAccountingPeriod(period)
+            .AsPostedCredit(nextBalance)
+            .WithStatus(status)
+            .WithDescription(credit.GeneralDescription ?? adjustmentType.ToString())
+            .WithPostedAtTimestamp(Now)
+            .Build();
+
+        var creditGroup = await new EncounterTransactionCreditGroupBuilder(Context)
+            .WithPostingType(chargeTransaction is not null
+                ? EncounterTransactionCreditGroupPostingType.Line_Item
+                : EncounterTransactionCreditGroupPostingType.Bulk)
+            .WithChosenPayor(payor)
+            .WithChosenCredit(credit)
+            .WithEffectiveDate(serviceDate)
+            .WithTotalPaidAmount(adjustmentType == CreditAdjustmentType.Payment ? amountCents : 0)
+            .Build();
+
+        EncounterTransactionServiceLine? serviceLine = null;
+        if (chargeTransaction is not null)
+        {
+            serviceLine = new EncounterTransactionServiceLine
+            {
+                EncounterTransactionCreditGroupId = creditGroup.Id,
+                EncounterChargeTransactionId = chargeTransaction.Id,
+                BilledAmount = chargeTransaction.BalanceAmount ?? 0,
+                CreatedAtTimestamp = DateTime.SpecifyKind(Now, DateTimeKind.Unspecified),
+                UpdatedAtTimestamp = DateTime.SpecifyKind(Now, DateTimeKind.Unspecified)
+            };
+            Context.DbContext.GetDbSet<EncounterTransactionServiceLine>().Add(serviceLine);
+            await Context.DbContext.SaveChangesAsync(ct);
+            Context.Register(serviceLine);
+        }
+
+        var attributeBuilder = new EncounterTransactionCreditAttributeBuilder(Context)
+            .WithTransaction(transaction)
+            .WithCreditGroup(creditGroup)
+            .WithCredit(credit)
+            .WithPayor(payor)
+            .WithAmount(amountCents);
+        if (chargeTransaction is not null)
+        {
+            attributeBuilder.WithChargeTransaction(chargeTransaction);
+        }
+        var attributeEntity = attributeBuilder.BuildWithoutSave();
+        attributeEntity.EncounterTransactionServiceLineId = serviceLine?.Id;
+        var creditAttribute = await attributeBuilder.Build();
+
+        foreach (var rawCode in fixture.DenialCodes.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var denialCode = await EnsureDenialCodeAsync(rawCode, ct);
+            var link = new EncounterTransactionCreditAttributeDenialCode
+            {
+                EncounterTransactionCreditAttributeId = creditAttribute.Id,
+                DenialCodeId = denialCode.Id,
+                CreatedAtTimestamp = DateTime.SpecifyKind(Now, DateTimeKind.Unspecified),
+                UpdatedAtTimestamp = DateTime.SpecifyKind(Now, DateTimeKind.Unspecified)
+            };
+            Context.DbContext.GetDbSet<EncounterTransactionCreditAttributeDenialCode>().Add(link);
+            await Context.DbContext.SaveChangesAsync(ct);
+            Context.Register(link);
+        }
+
+        return nextBalance;
+    }
+
+    private async Task<AccountingPeriod> EnsureAccountingPeriodAsync(Encounter encounter, Provider provider, CancellationToken ct)
+    {
+        var serviceDate = encounter.DateOfServiceDate ?? Now.Date;
+        return await Context.DbContext.AccountingPeriods.OrderBy(row => row.Id)
+            .FirstOrDefaultAsync(row => row.ProviderId == provider.Id && row.IsOpen == true &&
+                (row.StartDate == default || (row.StartDate <= serviceDate && row.EndDate >= serviceDate)), ct) ??
+            await new AccountingPeriodBuilder(Context).WithProvider(provider).ForDate(serviceDate).Open().Build();
+    }
+
+    private async Task<Credit> EnsureCreditAsync(CreditAdjustmentType adjustmentType, string? description, CancellationToken ct)
+    {
+        var credits = Context.DbContext.Credits.OrderBy(row => row.Id);
+        Credit? existing;
+        if (description is not null)
+        {
+            var upper = description.ToUpperInvariant();
+            existing = await credits.FirstOrDefaultAsync(
+                row => row.IsEnabled == true && row.AdjustmentType == adjustmentType &&
+                    row.GeneralDescription != null && row.GeneralDescription.ToUpper() == upper, ct);
+        }
+        else
+        {
+            existing = await credits.FirstOrDefaultAsync(
+                row => row.IsEnabled == true && row.AdjustmentType == adjustmentType, ct);
+        }
+        if (existing is not null)
+        {
+            Context.Register(existing);
+            return existing;
+        }
+
+        var creditType = await Context.DbContext.CreditTypes.OrderBy(row => row.Id)
+            .FirstOrDefaultAsync(row => row.IsEnabled == true, ct) ??
+            await new CreditTypeBuilder(Context).WithName("General").Enable().Build();
+
+        var name = description ?? adjustmentType.ToString().Replace('_', ' ');
+        if (name.Length > 32)
+        {
+            name = name[..32];
+        }
+        return await new CreditBuilder(Context)
+            .WithName(name)
+            .WithCreditType(creditType)
+            .WithAdjustmentType(adjustmentType)
+            .Enable()
+            .Build();
+    }
+
+    private async Task<DenialCode> EnsureDenialCodeAsync(string rawCode, CancellationToken ct)
+    {
+        var code = rawCode.Trim().ToUpperInvariant();
+        var existing = await Context.DbContext.GetDbSet<DenialCode>().OrderBy(row => row.Id)
+            .FirstOrDefaultAsync(row => row.Code != null && row.Code.ToUpper() == code, ct);
+        if (existing is not null)
+        {
+            Context.Register(existing);
+            return existing;
+        }
+
+        var category = await Context.DbContext.GetDbSet<DenialCategory>().OrderBy(row => row.Id)
+            .FirstOrDefaultAsync(row => row.IsEnabled == true, ct);
+        if (category is null)
+        {
+            category = new DenialCategory { Name = "Seed Denial Category", IsEnabled = true };
+            Context.DbContext.GetDbSet<DenialCategory>().Add(category);
+            await Context.DbContext.SaveChangesAsync(ct);
+            Context.Register(category);
+        }
+
+        var created = new DenialCode
+        {
+            Code = code,
+            Description = $"Seeded denial code {code}",
+            DenialCategoryId = category.Id,
+            IsEnabled = true,
+            IsZeroPaymentTriggered = false
+        };
+        Context.DbContext.GetDbSet<DenialCode>().Add(created);
+        await Context.DbContext.SaveChangesAsync(ct);
+        Context.Register(created);
+        return created;
     }
 
     private async Task AddTagAsync(Encounter encounter, string key, string value, CancellationToken ct)
