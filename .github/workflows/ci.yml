@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Run LocalCli unit tests
+        run: dotnet test tests/LocalCli.UnitTests/LocalCli.UnitTests.csproj --configuration Release
+
+      - name: Run AuditInbox tests
+        run: dotnet test development/audit-inbox.tests/AuditInbox.Tests.csproj --configuration Release
