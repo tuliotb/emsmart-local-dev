@@ -45,7 +45,7 @@ dotnet build
 dotnet test ../audit-inbox.tests/AuditInbox.Tests.csproj
 ```
 
-From the repository root, verify the local publishing opt-in:
+From the `EMSmart2.0` backend checkout root, verify the local publishing opt-in:
 
 ```sh
 dotnet test tests/Infrastructure.UnitTests/Infrastructure.UnitTests.csproj --filter FullyQualifiedName~LocalAuditPublishingTests

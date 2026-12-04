@@ -19,12 +19,15 @@ fnm exec --using=20.19.0 ./development/aspire-prototype/run
 ```
 
 If your shell already uses the required Node version, run the script directly.
-It restores the EF tool and starts AppHost from this directory, where `global.json`
-selects the .NET 10 SDK. Alternatively, from this directory:
+It restores the EF tool and launches AppHost via .NET 10's `dnx aspire.cli@17.0.1`
+(no manual `aspire` CLI installation required), where `global.json` selects the
+.NET 10 SDK and the root `aspire.config.json` points to this AppHost. Alternatively,
+from the tooling repository root:
 
 ```sh
-dotnet tool restore
-dotnet run
+./development/e2 up --db my-fixtures-local
+# or directly via dnx:
+dnx aspire.cli@17.0.1 --yes -- run
 ```
 
 Open the dashboard login URL printed in the terminal. The frontend is available

@@ -17,4 +17,8 @@ done
 
 cd "$here/AppHost"
 dotnet tool restore
-exec dotnet run --project . -- ${args[@]+"${args[@]}"}
+if [[ ${#args[@]} -gt 0 ]]; then
+  exec dnx aspire.cli@17.0.1 --yes -- run --apphost "$here/AppHost/AspirePrototype.AppHost.csproj" -- "${args[@]}"
+else
+  exec dnx aspire.cli@17.0.1 --yes -- run --apphost "$here/AppHost/AspirePrototype.AppHost.csproj"
+fi

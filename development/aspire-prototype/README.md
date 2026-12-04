@@ -6,9 +6,9 @@ A standalone C# AppHost runs the real EMSmart stack. Application projects keep t
 ./development/aspire-prototype/run
 ```
 
-The shell script restores the pinned EF tool and runs `dotnet run`. Aspire handles project builds, containers, process startup, health, logs, and shutdown.
+The shell script restores the pinned EF tool and launches Aspire 17.0.1 through .NET 10's built-in `dnx aspire.cli@17.0.1` (no separate Aspire CLI install required). Aspire handles project builds, containers, process startup, health, logs, and shutdown.
 
-Use `./development/e2 up` on macOS/Linux or `.\development\e2.cmd up` on Windows to launch the same AppHost with the local CLI.
+Use `./development/e2 up` on macOS/Linux or `.\development\e2.cmd up` on Windows to launch the same AppHost with the local CLI (supports `--detach`, `--only api`, `--worker-queue <queue-id>`, `e2 status`, `e2 worker <queue-id>`, and `e2 logs --console`).
 
 ## Resources
 
@@ -47,7 +47,7 @@ Message edits and queue selections last for the current AppHost session. Reopeni
 
 The queue dropdown discovers IDs from the selected backend's WorkerApp configuration and excludes queues consumed by other services: Billing Rules V2, TLO requests, audit, scheduled batching, and EMSafe. It uses the current database-scoped local URLs or selected AWS sandbox URLs. Queues must already be provisioned by the shared environment setup.
 
-The initial WorkerApp queue is `identity-verification-queue` when TLO is configured, otherwise `worker-queue`. To persist a different default, add `"WorkerQueueId": "encounter-advancement-queue"` under `Emsmart` in `AppHost/appsettings.Development.json`. Runtime selection uses the dropdown and requires no typing. One WorkerApp instance consumes one queue at a time.
+The initial WorkerApp queue is `identity-verification-queue` when TLO is configured, otherwise `worker-queue`. To start with a specific queue from the CLI, pass `./development/e2 up --only api --worker-queue encounter-import-queue --db <db> --detach`; switch queues live with `./development/e2 worker <queue-id>` (or use the dashboard dropdown). To persist a different default, add `"WorkerQueueId": "encounter-advancement-queue"` under `Emsmart` in `AppHost/appsettings.Development.json`. One WorkerApp instance consumes one queue at a time.
 
 WorkerApp queues use a one-second idle poll in this AppHost so an idle worker can shut down within Aspire's process-stop grace period when switching queues.
 
@@ -72,7 +72,7 @@ Aspire passes this setting to the backend. Empty or whitespace-only values fall 
 
 ## Frontend selection
 
-Requires Docker, .NET SDKs 8 and 10.0.201, and the frontend's Node version and installed dependencies. First restore downloads Aspire 13.5.4 and its tool bundle.
+Requires Docker, .NET SDKs 8 and 10.0.201, and the frontend's Node version and installed dependencies. First run downloads Aspire 17.0.1 and its CLI bundle via .NET 10 `dnx` (no manual `aspire` CLI installation needed).
 
 Set `backend`, `frontend`, and `database` in the tooling repo's `dev.local.json`. Relative paths in that file start at the tooling root. To override those settings for one run:
 
@@ -96,7 +96,8 @@ Local Postgres and Floci are the defaults. To select an existing remote database
 ```sh
 cd development/aspire-prototype/AppHost
 dotnet user-secrets set 'ConnectionStrings:database' 'Host=...;Port=5432;Database=...;Username=...;Password=...'
-dotnet run -- --Database:Mode=external --Emsmart:IdentityVerification=
+cd ../../..
+./development/aspire-prototype/run --Database:Mode=external --Emsmart:IdentityVerification=
 ```
 
 Use the standard Npgsql `Host`, `Port`, and `Database` keys. Local AWS queue names include the remote server and database identity. Password rotation does not rename queues. Remote databases need compatible E2 and Billing Rules schemas. Startup migrations and metadata seeding are disabled for every target.
