@@ -301,4 +301,47 @@ public class LocalStackTests
             }
         }
     }
+
+    [Fact]
+    public void QuotesWindowsDetachedArgumentsWithSpacesAndReadsStderrSidecar()
+    {
+        var spec = new ServiceSpec(
+            "api",
+            ["dotnet", @"C:\Users\Jane Doe\ems2\WebApi.dll", "--urls=http://127.0.0.1:5001"],
+            @"C:\Users\Jane Doe\ems2",
+            new Dictionary<string, string>(),
+            5001, null, null);
+
+        var script = LocalStack.BuildWindowsDetachedScript(spec, @"C:\Users\Jane Doe\logs\api.log");
+        Assert.Contains("'\"C:\\Users\\Jane Doe\\ems2\\WebApi.dll\"'", script);
+        Assert.Contains("'--urls=http://127.0.0.1:5001'", script);
+
+        using var state = new TemporaryDirectory();
+        state.Write("logs/api.log", "started\n");
+        state.Write("logs/api.log.err", "Unhandled exception: boom\n");
+        var tail = LocalStack.ReadLogTail(Path.Combine(state.Root, "logs", "api.log"));
+        Assert.Contains("started", tail);
+        Assert.Contains("Unhandled exception: boom", tail);
+
+        var stdout = new StringWriter();
+        var stack = new LocalStack(state.Root, new ProcessRunner(CancellationToken.None), new ConsoleOutput(false, stdout, TextWriter.Null));
+        Assert.Equal(0, stack.ConsoleLogs("api", 10, "boom", json: false));
+        Assert.Equal("Unhandled exception: boom", stdout.ToString().Trim());
+    }
+
+    [Fact]
+    public void AuditInboxEnvironmentSetsDataDirectoryUnderStateDirectory()
+    {
+        using var backend = new TemporaryDirectory();
+        backend.Write("src/WebApi/appsettings.json", """
+            {
+              "QueueManager": { "queues": [
+                { "Id": "audit-queue", "Configuration": { "QueueUrl": "https://sqs/0/emsmart2-audit-dev" } }
+              ] }
+            }
+            """);
+
+        var env = AppEnvironment.BuildAuditInboxEnvironment(backend.Root, "lab-local");
+        Assert.Equal(Path.Combine(LocalStack.StateDirectory(), "audit-inbox"), env["AuditInbox__DataDirectory"]);
+    }
 }

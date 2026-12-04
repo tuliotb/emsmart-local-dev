@@ -215,6 +215,7 @@ internal static class AppEnvironment
         ["DOTNET_ROLL_FORWARD"] = "LatestPatch",
         ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
         ["ASPNETCORE_URLS"] = $"http://127.0.0.1:{AuditInboxPort}",
+        ["AuditInbox__DataDirectory"] = Path.Combine(LocalStack.StateDirectory(), "audit-inbox"),
         ["AuditInbox__QueueUrl"] = AuditQueueUrl(backend, db),
         ["AuditInbox__Region"] = Region,
         ["AWS_EC2_METADATA_DISABLED"] = "true",

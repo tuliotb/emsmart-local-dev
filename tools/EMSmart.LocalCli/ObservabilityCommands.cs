@@ -440,8 +440,9 @@ internal static class ObservabilityCommands
         var fetchLimit = string.IsNullOrEmpty(grep) && string.IsNullOrEmpty(service)
             ? limit
             : Math.Min(Math.Max(limit * 4, 200), 1000);
-        // Filter to server spans by default to avoid flooding results with 1-span outgoing HTTP client roots (e.g. Floci/Loki).
-        var traceQuery = serverOnly ? "{ kind = server }" : "{ true }";
+        // Filter to server and consumer spans by default to include API requests and SQS workers
+        // while avoiding 1-span outgoing HTTP client roots (e.g. Floci/Loki).
+        var traceQuery = serverOnly ? "{ kind = server || kind = consumer }" : "{ true }";
         var url = WithQuery(TempoUrl + "/api/search", ("start", Invariant(start.ToUnixTimeSeconds())),
             ("end", Invariant(end.ToUnixTimeSeconds() + 1)), ("limit", Invariant(fetchLimit)),
             ("q", traceQuery), ("spss", "1"), ("minDuration", minMs == 0 ? null : Invariant(minMs) + "ms"));

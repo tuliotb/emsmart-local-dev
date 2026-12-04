@@ -161,7 +161,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         var db = options.Database;
         var envOverrides = CliOptions.ParseEnvironmentOverrides(options);
         await EnsureContainersRunningAsync(toolingRoot, postgres, cancellationToken);
-        var dbInitSeconds = await EnsureDatabaseInitializedAsync(options, db, postgres, database);
+        var dbInitSeconds = await EnsureDatabaseInitializedAsync(options, db, postgres, database, cancellationToken);
 
         var specs = PlanServices(options, backend, toolingRoot, db, local);
         var buildTimer = Stopwatch.StartNew();
@@ -220,7 +220,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         throw new CliException("Postgres container started but did not become ready within 30s.");
     }
 
-    private async Task<double> EnsureDatabaseInitializedAsync(CliOptions options, string db, Postgres postgres, DatabaseCommands database)
+    private async Task<double> EnsureDatabaseInitializedAsync(CliOptions options, string db, Postgres postgres, DatabaseCommands database, CancellationToken cancellationToken)
     {
         if (await postgres.ExistsAsync(db) && await postgres.HasTablesAsync(db))
         {
@@ -231,7 +231,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         output.Info($"Database '{db}' does not exist yet; running db-init...");
         var initOptions = CliOptions.Parse(["db-init", "--db", db]);
         var quietOutput = new ConsoleOutput(json: false, TextWriter.Null, Console.Error);
-        var initRunner = new DatabaseCommands(database.Backend, postgres, database.Cache, database.Floci, quietOutput, CancellationToken.None);
+        var initRunner = new DatabaseCommands(database.Backend, postgres, database.Cache, database.Floci, quietOutput, cancellationToken);
         await initRunner.RunAsync(initOptions);
         var elapsed = Program.Seconds(timer);
         output.Info($"Database '{db}' ready in {elapsed}s.");
@@ -362,8 +362,16 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
                 "). Ctrl+C stops all services.");
 
             var exitTasks = children.Select(c => c.Process.WaitForExitAsync(cancellationToken)).ToArray();
-            await Task.WhenAny(exitTasks);
-            return 0;
+            var completed = await Task.WhenAny(exitTasks);
+            var index = Array.IndexOf(exitTasks, completed);
+            if (index >= 0)
+            {
+                var exited = children[index];
+                var code = exited.Process.HasExited ? exited.Process.ExitCode : 1;
+                output.Info($"Service '{exited.Record.Name}' exited unexpectedly (code {code}).");
+                return code == 0 ? 1 : code;
+            }
+            return 1;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -483,12 +491,6 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         AppEnvironment.RequireValidWorkerQueue(state.Backend, state.Db, queueId);
 
         var timer = Stopwatch.StartNew();
-        var existing = state.Services.FirstOrDefault(s => s.Name == "worker-app");
-        if (existing is not null)
-        {
-            StopRecords([existing]);
-        }
-
         var dll = WorkerDll(state.Backend);
         if (projects is not null && (!noBuild || !File.Exists(dll)))
         {
@@ -497,6 +499,12 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         if (!File.Exists(dll))
         {
             throw new CliException($"Missing built assembly '{dll}'. Run e2 build worker or omit --no-build.");
+        }
+
+        var existing = state.Services.FirstOrDefault(s => s.Name == "worker-app");
+        if (existing is not null)
+        {
+            StopRecords([existing]);
         }
 
         var workerDir = Path.Combine(state.Backend, "src", "WorkerApp");
@@ -547,7 +555,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         foreach (var file in existing)
         {
             var name = Path.GetFileNameWithoutExtension(file);
-            var lines = ReadAllLinesShared(file);
+            var lines = ReadServiceLogLines(file);
             if (!string.IsNullOrWhiteSpace(grep))
             {
                 lines = lines.Where(l => l.Contains(grep, StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -649,7 +657,6 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
 
     private static int StartDetachedWindows(ServiceSpec spec, string logPath)
     {
-        var errPath = logPath + ".err";
         var startInfo = new ProcessStartInfo("powershell")
         {
             WorkingDirectory = spec.WorkingDirectory,
@@ -657,16 +664,9 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
             RedirectStandardOutput = true,
             RedirectStandardError = true
         };
-        var escapedArgs = string.Join(", ", spec.Command.Skip(1).Select(a => "'" + a.Replace("'", "''") + "'"));
-        var script = $"$p = Start-Process -FilePath '{spec.Command[0].Replace("'", "''")}' " +
-            (spec.Command.Length > 1 ? $"-ArgumentList @({escapedArgs}) " : "") +
-            $"-WorkingDirectory '{spec.WorkingDirectory.Replace("'", "''")}' " +
-            $"-RedirectStandardOutput '{logPath.Replace("'", "''")}' " +
-            $"-RedirectStandardError '{errPath.Replace("'", "''")}' " +
-            "-WindowStyle Hidden -PassThru; Write-Output $p.Id";
         startInfo.ArgumentList.Add("-NoProfile");
         startInfo.ArgumentList.Add("-Command");
-        startInfo.ArgumentList.Add(script);
+        startInfo.ArgumentList.Add(BuildWindowsDetachedScript(spec, logPath));
         AppEnvironment.Apply(startInfo, spec.Environment);
 
         using var launcher = Process.Start(startInfo) ?? throw new CliException($"Failed to launch '{spec.Name}'.");
@@ -678,6 +678,28 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
             throw new CliException($"Failed to launch '{spec.Name}': {stderr}");
         }
         return pid;
+    }
+
+    internal static string BuildWindowsDetachedScript(ServiceSpec spec, string logPath)
+    {
+        static string PsSingleQuote(string value) => "'" + value.Replace("'", "''") + "'";
+        // Windows PowerShell 5.1 joins Start-Process -ArgumentList elements with spaces without
+        // re-quoting entries containing spaces, so embed double quotes around arguments with spaces.
+        static string PsProcessArg(string value)
+        {
+            var needsQuotes = value.Length == 0 || value.Any(c => char.IsWhiteSpace(c) || c == '"');
+            var formatted = needsQuotes ? "\"" + value.Replace("\"", "\\\"") + "\"" : value;
+            return PsSingleQuote(formatted);
+        }
+
+        var errPath = logPath + ".err";
+        var escapedArgs = string.Join(", ", spec.Command.Skip(1).Select(PsProcessArg));
+        return $"$p = Start-Process -FilePath {PsSingleQuote(spec.Command[0])} " +
+            (spec.Command.Length > 1 ? $"-ArgumentList @({escapedArgs}) " : "") +
+            $"-WorkingDirectory {PsSingleQuote(spec.WorkingDirectory)} " +
+            $"-RedirectStandardOutput {PsSingleQuote(logPath)} " +
+            $"-RedirectStandardError {PsSingleQuote(errPath)} " +
+            "-WindowStyle Hidden -PassThru; Write-Output $p.Id";
     }
 
     private static Process StartForegroundProcess(ServiceSpec spec, Action<string> onLine)
@@ -741,14 +763,30 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         }
     }
 
-    private static string ReadLogTail(string logPath)
+    internal static string ReadLogTail(string logPath)
     {
-        if (!File.Exists(logPath))
+        var lines = ReadServiceLogLines(logPath);
+        if (lines.Length == 0)
         {
             return "";
         }
-        var tail = string.Join(Environment.NewLine, ReadAllLinesShared(logPath).TakeLast(40)).Trim();
+        var tail = string.Join(Environment.NewLine, lines.TakeLast(40)).Trim();
         return tail.Length == 0 ? "" : $"{Environment.NewLine}Last logs ({logPath}):{Environment.NewLine}{Program.Tail(tail, 3000)}";
+    }
+
+    internal static string[] ReadServiceLogLines(string logPath)
+    {
+        var combined = new List<string>();
+        if (File.Exists(logPath))
+        {
+            combined.AddRange(ReadAllLinesShared(logPath));
+        }
+        var errPath = logPath + ".err";
+        if (File.Exists(errPath))
+        {
+            combined.AddRange(ReadAllLinesShared(errPath));
+        }
+        return [.. combined];
     }
 
     private static string[] ReadAllLinesShared(string path)
