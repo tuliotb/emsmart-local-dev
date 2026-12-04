@@ -148,9 +148,13 @@ internal sealed class DatabaseCommands(string backend, Postgres postgres, Migrat
             {
                 return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             }
-            catch (IOException) when (timer.Elapsed < TimeSpan.FromMinutes(30))
+            catch (IOException) when (timer.Elapsed < TimeSpan.FromMinutes(3))
             {
                 await Task.Delay(250, cancellationToken);
+            }
+            catch (IOException)
+            {
+                throw new CliException("Timed out waiting 3m for another db-init or migrate command to finish.");
             }
         }
     }

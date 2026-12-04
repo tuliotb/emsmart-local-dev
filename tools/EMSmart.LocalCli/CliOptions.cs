@@ -24,7 +24,9 @@ internal sealed class CliOptions
         ["clean"] = ["--yes"],
         ["up"] = ["--frontend", "--no-billing-rules", "--with-migrations", "--no-build", "--only", "--worker-queue", "--no-frontend", "--detach", "--wait-timeout", "--otel"],
         ["down"] = [],
-        ["logs"] = ["--service", "--since", "--grep", "--exclude", "--level", "--trace-id", "--limit", "--all-sessions", "--raw"],
+        ["status"] = [],
+        ["worker"] = [],
+        ["logs"] = ["--service", "--since", "--grep", "--exclude", "--level", "--trace-id", "--limit", "--all-sessions", "--raw", "--console"],
         ["sql"] = ["--query", "--file", "--limit"],
         ["traces"] = ["--service", "--since", "--trace-id", "--min-ms", "--limit"],
         ["audit"] = ["--entity", "--id", "--action", "--field", "--search", "--limit", "--status"]
@@ -54,7 +56,11 @@ internal sealed class CliOptions
             if (argument is "-h" or "--help")
             {
                 options.Help = true;
-                return options;
+                if (options.Command == "worker" && string.IsNullOrWhiteSpace(options._target))
+        {
+            throw new CliException("worker requires a queue ID (for example: e2 worker encounter-import-queue).");
+        }
+        return options;
             }
 
             // Allow the optional separator before seed-validate's input flags.
@@ -71,6 +77,10 @@ internal sealed class CliOptions
                 }
                 else if (options.Command == "build" && options._target is null &&
                          (argument == "all" || DotnetProjects.BuildTargets.ContainsKey(argument)))
+                {
+                    options._target = argument;
+                }
+                else if (options.Command == "worker" && options._target is null)
                 {
                     options._target = argument;
                 }
@@ -141,6 +151,10 @@ internal sealed class CliOptions
         {
             throw new CliException("--otel must be aspire or lgtm.");
         }
+        if (options.Command == "worker" && string.IsNullOrWhiteSpace(options._target))
+        {
+            throw new CliException("worker requires a queue ID (for example: e2 worker encounter-import-queue).");
+        }
         return options;
     }
 
@@ -175,7 +189,9 @@ internal sealed class CliOptions
             "clean --yes" + common,
             "up [--only api] [--worker-queue <queue-id>] [--frontend <path>] [--no-frontend] [--no-billing-rules] [--with-migrations] [--no-build] [--detach] [--wait-timeout <seconds>] [--otel aspire|lgtm]" + common,
             "down" + common,
-            "logs [--service <name|all>] [--since <duration>] [--grep <text>] [--exclude <text>] [--level <level>] [--trace-id <id>] [--db <name>] [--all-sessions] [--raw] [--limit <n>]" + json,
+            "status" + json,
+            "worker <queue-id>" + json,
+            "logs [--service <name|all>] [--since <duration>] [--grep <text>] [--exclude <text>] [--level <level>] [--trace-id <id>] [--db <name>] [--all-sessions] [--console] [--raw] [--limit <n>]" + json,
             "sql --db <db> (--query <sql> | --file <path>) [--limit <n>]" + json,
             "traces [--service <name>] [--since <duration>] [--trace-id <id>] [--min-ms <n>] [--limit <n>]" + json,
             "audit [--entity <name>] [--id <entityId>] [--action <action>] [--field <field>] [--search <text>] [--limit <n>] [--status]" + json

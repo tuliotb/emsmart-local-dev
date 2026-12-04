@@ -18,7 +18,9 @@ Run from the standalone tooling root. Use `./development/e2` on macOS/Linux or `
 
 | Command | Use |
 | --- | --- |
-| `e2 logs [--service api\|worker-app\|all] [--trace-id <id>] [--grep <text>] [--exclude <text>] [--level <lvl>] [--json]` | Inspect structured, deduplicated logs (auto-scoped to active stack DB & start time; pass `--all-sessions` for history). |
+| `e2 status [--json]` | Show live Aspire resource states, health, and URLs. |
+| `e2 worker <queue-id> [--json]` | Switch `worker-app` to another queue live without restarting the API. |
+| `e2 logs [--service api\|worker-app\|all] [--trace-id <id>] [--grep <text>] [--exclude <text>] [--level <lvl>] [--console] [--json]` | Inspect structured, deduplicated Loki logs (auto-scoped to active stack DB & start time; `--all-sessions` for history; `--console` for raw Aspire stdout/stderr). |
 | `e2 traces [--service WebApi] [--trace-id <id>] --json` | Find traces or inspect spans. |
 | `e2 sql --db <db> --query "SELECT ..." --json` | Check rows in a read-only Postgres transaction. |
 | `e2 audit [--entity Encounter --id <id>] --json` | Check captured changes. Use `--status` to check the consumer. |

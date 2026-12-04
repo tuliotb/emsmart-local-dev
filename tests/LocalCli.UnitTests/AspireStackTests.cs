@@ -1,63 +1,11 @@
-using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
-using System.Text.Json;
 using EMSmart.LocalCli;
 
 namespace LocalCli.UnitTests;
 
 public class AspireStackTests
 {
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task DownCleansMissingOrStaleState(bool stale)
-    {
-        using var directory = new TemporaryDirectory();
-        using var process = Process.GetCurrentProcess();
-        var state = new StackState(process.Id, directory.Root, "lab", "api", 5001, 15173, "",
-            DateTimeOffset.UnixEpoch);
-        if (stale)
-        {
-            directory.Write("stack.json", JsonSerializer.Serialize(state));
-        }
-
-        using var stdout = new StringWriter();
-        var stack = new AspireStack(directory.Root, new ProcessRunner(CancellationToken.None),
-            new ConsoleOutput(true, stdout, TextWriter.Null), portsInUse: () => false);
-        Assert.Equal(0, await stack.DownAsync());
-        using var result = JsonDocument.Parse(stdout.ToString());
-        Assert.True(result.RootElement.GetProperty("alreadyStopped").GetBoolean());
-        Assert.False(File.Exists(Path.Combine(directory.Root, "stack.json")));
-    }
-
-    [Fact]
-    public async Task DownRefusesToStopAnUnrelatedPid()
-    {
-        using var directory = new TemporaryDirectory();
-        using var process = Process.GetCurrentProcess();
-        var state = new StackState(process.Id, directory.Root, "lab", "api", 5001, 15173, "",
-            process.StartTime.ToUniversalTime());
-        var statePath = directory.Write("stack.json", JsonSerializer.Serialize(state));
-
-        var stack = new AspireStack(directory.Root, new ProcessRunner(CancellationToken.None),
-            new ConsoleOutput(true, TextWriter.Null, TextWriter.Null), portsInUse: () => false);
-        var error = await Assert.ThrowsAsync<CliException>(stack.DownAsync);
-        Assert.Contains("does not match the recorded Aspire launcher", error.Message);
-        Assert.True(File.Exists(statePath));
-    }
-
-    [Fact]
-    public async Task DownLeavesAnUntrackedListenerAlone()
-    {
-        using var directory = new TemporaryDirectory();
-        var stack = new AspireStack(directory.Root, new ProcessRunner(CancellationToken.None),
-            new ConsoleOutput(true, TextWriter.Null, TextWriter.Null), portsInUse: () => true);
-
-        var error = await Assert.ThrowsAsync<CliException>(stack.DownAsync);
-        Assert.Contains("original launcher", error.Message);
-    }
-
     [Fact]
     public void DetectsAnActualLoopbackListener()
     {
@@ -70,47 +18,86 @@ public class AspireStackTests
     }
 
     [Fact]
-    public void LauncherCommandMustMatchDatabaseBackendAndProfile()
+    public void BuildsPinnedAspire17CliCommands()
     {
-        const string backend = "/work tree";
-        var state = new StackState(123, backend, "lab", "api", 5001, 15173, "", DateTimeOffset.UtcNow);
-        const string command = "dotnet run --project . -- --Emsmart:Backend=/work tree --Emsmart:Database=lab --Emsmart:Profile=api";
+        var start = AspireStack.StartArguments("AppHost.csproj", ["--Emsmart:Database=lab-local"]);
+        Assert.Equal(
+            ["dnx", AspireStack.AspireCliPackage, "--yes", "--", "start", "--apphost", "AppHost.csproj",
+                "--format", "Json", "--non-interactive", "--", "--Emsmart:Database=lab-local"],
+            start);
 
-        Assert.True(AspireStack.IsAppHostCommand("dotnet", command, state));
-        Assert.False(AspireStack.IsAppHostCommand("other", command, state));
-        Assert.False(AspireStack.IsAppHostCommand("dotnet", command, state with { Db = "other" }));
+        Assert.Equal(
+            ["dnx", AspireStack.AspireCliPackage, "--yes", "--", "wait", "api", "--status", "healthy", "--timeout", "90"],
+            AspireStack.WaitArguments("api", "healthy", 90));
+
+        Assert.Equal(
+            ["dnx", AspireStack.AspireCliPackage, "--yes", "--", "stop", "--apphost", "AppHost.csproj"],
+            AspireStack.StopArguments("AppHost.csproj"));
+
+        Assert.Equal(
+            ["dnx", AspireStack.AspireCliPackage, "--yes", "--", "describe", "--format", "Json"],
+            AspireStack.DescribeArguments(json: true));
+
+        Assert.Equal(
+            ["dnx", AspireStack.AspireCliPackage, "--yes", "--", "resource", "worker-app", "select-queue",
+                "--queue", "encounter-import-queue", "--non-interactive"],
+            AspireStack.SwitchWorkerQueueArguments("encounter-import-queue"));
     }
 
     [Fact]
-    public void ContainsBackendAppProcessMatchesOnlyTargetWorktreeApps()
+    public void BuildsConsoleLogsCommandForSingleOrAllResources()
     {
-        var backend = Path.Combine(Path.GetTempPath(), "ems2-feature");
-        var other = Path.Combine(Path.GetTempPath(), "ems2-other");
-        var listing = string.Join('\n',
-            $"43609 {Path.Combine(backend, "src", "WebApi", "bin", "Debug", "net8.0", "EMSmartApi.WebApi")}",
-            $"44000 {Path.Combine(other, "src", "WebApi", "bin", "Debug", "net8.0", "EMSmartApi.WebApi")}");
+        Assert.Equal(
+            ["dnx", AspireStack.AspireCliPackage, "--yes", "--", "logs", "worker-app", "--tail", "50", "--timestamps", "--search", "error", "--format", "Json"],
+            AspireStack.ConsoleLogsArguments("worker-app", 50, "error", json: true));
 
-        Assert.True(AspireStack.ContainsBackendAppProcess(listing, backend));
-        Assert.False(AspireStack.ContainsBackendAppProcess(
-            $"44000 {Path.Combine(other, "src", "WebApi", "bin", "Debug", "net8.0", "EMSmartApi.WebApi")}",
-            backend));
+        Assert.Equal(
+            ["dnx", AspireStack.AspireCliPackage, "--yes", "--", "logs", "--tail", "100", "--timestamps"],
+            AspireStack.ConsoleLogsArguments("all", 100, null, json: false));
     }
 
     [Fact]
-    public void DetectsResourceStateAndFailureMarkersInAspireLog()
+    public void ParsesAspireStartJsonWithBannerNoiseAndRedactsToken()
     {
-        using var directory = new TemporaryDirectory();
-        var log = directory.Write("aspire.log", string.Join('\n',
-            "[e2-resource-state] api=Starting",
-            "[e2-resource-state] worker-app=Running",
-            "[e2-resource-failed] worker-app state=FailedToStart exitCode=1"));
+        const string output = """
+            Skipping NuGet package signature verification.
+            Starting Aspire AppHost in the background...
+            {
+              "appHostPath": "/tmp/AppHost.csproj",
+              "appHostPid": 4242,
+              "cliPid": 4240,
+              "dashboardUrl": "http://127.0.0.1:15173/login?t=secret123",
+              "logFile": "/tmp/cli.log"
+            }
+            """;
 
-        Assert.True(AspireStack.HasResourceState(log, "worker-app", "Running"));
-        Assert.False(AspireStack.HasResourceState(log, "api", "Running"));
-        Assert.Null(AspireStack.FindFailedResource(log, watchWorker: false));
-        Assert.Equal("worker-app", AspireStack.FindFailedResource(log, watchWorker: true));
+        var parsed = AspireStack.ParseStartOutput(output);
+        Assert.Equal(4242, parsed.AppHostPid);
+        Assert.Equal("http://127.0.0.1:15173/login?t=[redacted]", parsed.DashboardUrl);
+        Assert.Equal("/tmp/cli.log", parsed.LogFile);
+    }
 
-        var apiFailLog = directory.Write("aspire-api-fail.log", "[e2-resource-failed] api state=FailedToStart exitCode=1");
-        Assert.Equal("api", AspireStack.FindFailedResource(apiFailLog, watchWorker: false));
+    [Fact]
+    public void ExtractsJsonArraysAndObjectsFromCliOutput()
+    {
+        Assert.Equal("[{\"name\":\"api\"}]", AspireStack.ExtractJsonPayload("Scanning...\n[{\"name\":\"api\"}]\n"));
+        Assert.Throws<CliException>(() => AspireStack.ExtractJsonPayload("No json here"));
+    }
+
+    [Fact]
+    public void ParsesWorkerAndStatusCliOptions()
+    {
+        var worker = CliOptions.Parse(["worker", "encounter-import-queue", "--json"]);
+        Assert.Equal("worker", worker.Command);
+        Assert.Equal("encounter-import-queue", worker.Target);
+        Assert.True(worker.Json);
+
+        Assert.Throws<CliException>(() => CliOptions.Parse(["worker"]));
+
+        var status = CliOptions.Parse(["status", "--json"]);
+        Assert.Equal("status", status.Command);
+
+        var consoleLogs = CliOptions.Parse(["logs", "--console", "--service", "worker-app", "--limit", "25"]);
+        Assert.True(consoleLogs.Has("--console"));
     }
 }

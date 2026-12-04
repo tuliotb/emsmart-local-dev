@@ -376,9 +376,11 @@ internal sealed class SpecScenario(BuilderContext context, SeedSpec spec) : Mode
             await new HcpcsCodeBuilder(Context).WithCode(code).WithDescription(code).Build();
         var charge = await Context.DbContext.Charges.OrderBy(row => row.Id).FirstOrDefaultAsync(row => row.HcpcsCodeId == hcpcs.Id, ct) ??
             await new ChargeBuilder(Context).WithHcpcsCode(hcpcs).WithDescription(code).Build();
+        var serviceDate = encounter.DateOfServiceDate ?? Now.Date;
         var period = await Context.DbContext.AccountingPeriods.OrderBy(row => row.Id)
-            .FirstOrDefaultAsync(row => row.ProviderId == provider.Id && row.IsOpen == true, ct) ??
-            await new AccountingPeriodBuilder(Context).WithProvider(provider).Open().Build();
+            .FirstOrDefaultAsync(row => row.ProviderId == provider.Id && row.IsOpen == true &&
+                (row.StartDate == default || (row.StartDate <= serviceDate && row.EndDate >= serviceDate)), ct) ??
+            await new AccountingPeriodBuilder(Context).WithProvider(provider).ForDate(serviceDate).Open().Build();
 
         var quantity = SpecValidator.ChargeQuantity(fixture);
         var cents = checked((int)((fixture.UnitPrice ?? SpecValidator.DefaultChargeUnitPrice) * 100));

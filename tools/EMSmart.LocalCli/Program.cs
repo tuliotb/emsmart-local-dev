@@ -35,11 +35,6 @@ internal static class Program
 
     public static async Task<int> Main(string[] args)
     {
-        if (args is [AspireStack.LogRelayCommand, .. var launchArgs])
-        {
-            return await AspireStack.RunLogRelayAsync(launchArgs);
-        }
-
         using var cancellation = new CancellationTokenSource();
         ConsoleCancelEventHandler cancel = (_, e) =>
         {
@@ -70,10 +65,6 @@ internal static class Program
             }
 
             var processes = new ProcessRunner(cancellationToken);
-            if (options.Command == "down")
-            {
-                return await new AspireStack(AspireStack.StateDirectory(), processes, output).DownAsync();
-            }
             if (options.Command == "sql")
             {
                 return await SqlCommand.RunAsync(options, processes, output, cancellationToken);
@@ -82,12 +73,31 @@ internal static class Program
             {
                 return await DropScratchDatabaseAsync(options, new Postgres(processes), output);
             }
-            if (options.Command is "logs" or "traces" or "audit")
+            if (options.Command is "traces" or "audit" || (options.Command == "logs" && !options.Has("--console")))
             {
                 return await ObservabilityCommands.RunAsync(options, output, cancellationToken);
             }
             var toolingRoot = FindToolingRoot(AppContext.BaseDirectory) ?? FindToolingRoot(Directory.GetCurrentDirectory())
                 ?? throw new CliException("Could not locate the EMSmart tooling checkout. Run the launcher from development/.");
+            if (options.Command == "down")
+            {
+                return await new AspireStack(AspireStack.StateDirectory(), processes, output).DownAsync(toolingRoot);
+            }
+            if (options.Command == "status")
+            {
+                return await new AspireStack(AspireStack.StateDirectory(), processes, output).StatusAsync(toolingRoot, options.Json);
+            }
+            if (options.Command == "worker")
+            {
+                return await new AspireStack(AspireStack.StateDirectory(), processes, output).SwitchWorkerQueueAsync(toolingRoot, options.Target);
+            }
+            if (options.Command == "logs" && options.Has("--console"))
+            {
+                var service = options.Value("--service") ?? "api";
+                var limit = options.IntegerOption("--limit", 100);
+                return await new AspireStack(AspireStack.StateDirectory(), processes, output)
+                    .ConsoleLogsAsync(toolingRoot, service, limit, options.Value("--grep"), options.Json);
+            }
             var local = ReadLocalSettings(toolingRoot);
             options.ConfiguredDb = local?.Database;
             if (options.Command is not "build")
@@ -226,8 +236,14 @@ internal static class Program
         await RestoreAspireToolsAsync(processes, aspire);
 
         output.Info("Starting Aspire (dashboard: http://localhost:15173). Ctrl+C stops it.");
-        var result = await processes.RunAsync(["dotnet", "run", "--project", ".", "--", .. args],
-            Path.Combine(aspire, "AppHost"), start => start.Environment["SkipMigrations"] = SkipMigrations(options),
+        var result = await processes.RunAsync(
+            AspireStack.RunArguments(AspireStack.AppHostProjectPath(toolingRoot), args),
+            toolingRoot,
+            start =>
+            {
+                DotnetProjects.ConfigureDotnet(start);
+                start.Environment["SkipMigrations"] = SkipMigrations(options);
+            },
             timeoutSeconds: null, inherit: true);
         return result.ExitCode;
     }

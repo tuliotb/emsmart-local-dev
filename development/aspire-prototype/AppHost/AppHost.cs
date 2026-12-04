@@ -1,4 +1,5 @@
 using Aspire.Hosting.ApplicationModel;
+using Aspire.Hosting.Dotnet;
 using Microsoft.Extensions.DependencyInjection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -8,7 +9,6 @@ var builder = DistributedApplication.CreateBuilder(new DistributedApplicationOpt
     Args = args,
     DashboardApplicationName = "EMSMC | Aspire"
 });
-builder.Services.AddHostedService<ResourceLifecycleLogger>();
 var settings = new EmsmartSettings(builder.Configuration, builder.AppHostDirectory);
 var toolingRoot = Path.GetFullPath("../../..", builder.AppHostDirectory);
 
@@ -92,6 +92,8 @@ if (!settings.ApiOnly)
         .WithHttpHealthCheck("/api/health");
 }
 
+// EMSmart2.0/global.json pins .NET 8 SDK, which lacks the .NET 10 ComputeRunArguments MSBuild target used by AddDotnetProject.
+#pragma warning disable CS0618
 IResourceBuilder<ProjectResource> AddApp(string name, string relativeProject, int? port = null)
 {
     var path = Path.Combine(settings.Backend, relativeProject);
@@ -127,7 +129,7 @@ IResourceBuilder<ProjectResource>? billingRulesWorker = !settings.ApiOnly && set
 
 if (!settings.RealAws)
 {
-    var auditInbox = builder.AddProject("audit-inbox", Path.Combine(toolingRoot, "development/audit-inbox/AuditInbox.csproj"), options =>
+    var auditInbox = builder.AddDotnetProject("audit-inbox", Path.Combine(toolingRoot, "development/audit-inbox/AuditInbox.csproj"), options =>
         {
             options.ExcludeLaunchProfile = true;
             options.ExcludeKestrelEndpoints = true;
@@ -290,4 +292,5 @@ if (settings.IdentityVerification is string identityRoot)
     settings.ConfigureTlo(tlo);
 }
 
+#pragma warning restore CS0618
 builder.Build().Run();

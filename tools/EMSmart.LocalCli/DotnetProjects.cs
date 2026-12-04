@@ -340,9 +340,13 @@ internal sealed class DotnetProjects(ProcessRunner processes, string toolingRoot
             {
                 return File.Open(Path.Combine(directory, ".e2-seeder.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             }
-            catch (IOException) when (timer.Elapsed < TimeSpan.FromMinutes(5))
+            catch (IOException) when (timer.Elapsed < TimeSpan.FromMinutes(3))
             {
                 await Task.Delay(250, cancellationToken);
+            }
+            catch (IOException)
+            {
+                throw new CliException("Timed out waiting 3m for another Seeder build or run to finish.");
             }
         }
     }

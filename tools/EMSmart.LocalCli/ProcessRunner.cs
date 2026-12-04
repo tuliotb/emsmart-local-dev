@@ -13,7 +13,7 @@ internal sealed record ProcessResult(int ExitCode, string Stdout, string Stderr)
 internal sealed class ProcessRunner(CancellationToken cancellationToken)
 {
     public async Task<ProcessResult> RunAsync(IReadOnlyList<string> command, string? cwd = null,
-        Action<ProcessStartInfo>? configure = null, int? timeoutSeconds = 1800, string? input = null, bool inherit = false)
+        Action<ProcessStartInfo>? configure = null, int? timeoutSeconds = 300, string? input = null, bool inherit = false)
     {
         var startInfo = new ProcessStartInfo(command[0])
         {
@@ -59,7 +59,7 @@ internal sealed class ProcessRunner(CancellationToken cancellationToken)
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new CliException($"Timed out running {string.Join(' ', command.Take(3))}.");
+            throw new CliException($"Timed out after {timeoutSeconds}s running {string.Join(' ', command.Take(3))}.");
         }
         finally
         {

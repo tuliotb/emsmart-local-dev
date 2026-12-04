@@ -98,7 +98,7 @@ internal sealed class MigrationCache(ProcessRunner processes, string backend, st
             throw new CliException($"dotnet tool restore failed: {Program.Tail(result.ErrorOutput, 1500)}");
         }
         result = await processes.RunAsync(["dotnet", "build", startup, "--nologo", "-v:q", "-p:SkipMigrations=false"],
-            backend, MigrationsBuildEnvironment, timeoutSeconds: 1200);
+            backend, MigrationsBuildEnvironment, timeoutSeconds: 600);
         if (!result.Ok)
         {
             throw new CliException($"Building {startupProject} with migrations failed:\n{Program.Tail(result.Output, 2500)}");

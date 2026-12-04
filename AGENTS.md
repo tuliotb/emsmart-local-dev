@@ -19,8 +19,10 @@ Use `./development/e2` on macOS/Linux and `.\development\e2.cmd` in PowerShell o
 | `e2 seed-schema [--entity <Name>] --json` | Inspect fields, relations, and enum values before writing a fixture. |
 | `e2 seed --db <db> --spec-file fixture.json --json` | Seed a fixture (`SEED-SPEC-<key>:<encounterKey>` max 32 chars total). Check `persisted`, IDs, and URLs in the report. |
 | `e2 build api\|worker\|br\|seeder\|all` | Build the selected target. Add `--with-migrations` when editing migrations. |
-| `e2 up --only api [--worker-queue <queue-id>] --db <db> --detach --json` | Pre-build and start the loopback API (plus `worker-app` when `--worker-queue` is set) and wait for readiness. Pass `--no-build` to skip pre-build. |
-| `e2 logs [--service api\|worker-app\|all] [--trace-id <id>] [--grep <text>] [--exclude <text>] [--level <lvl>] [--db <db>] [--all-sessions] [--json]` | Inspect structured, deduplicated Loki logs (auto-scoped to the active stack's DB and start time; reports `truncated`). |
+| `e2 up --only api [--worker-queue <queue-id>] --db <db> --detach --json` | Pre-build and start the loopback API (plus `worker-app` when `--worker-queue` is set) via Aspire 17 (`dnx`) and wait for readiness. Pass `--no-build` to skip pre-build. |
+| `e2 status [--json]` | Show live Aspire resource states, health, and URLs. |
+| `e2 worker <queue-id> [--json]` | Live-switch `worker-app` to another SQS queue without restarting the API. |
+| `e2 logs [--service api\|worker-app\|all] [--trace-id <id>] [--grep <text>] [--exclude <text>] [--level <lvl>] [--db <db>] [--all-sessions] [--console] [--json]` | Inspect structured, deduplicated Loki logs (auto-scoped to the active stack's DB and start time; reports `truncated`), or pass `--console` for raw Aspire stdout/stderr per resource. |
 | `e2 traces [--service WebApi] [--trace-id <id>] --json` | Find Tempo traces or inspect one trace's spans. |
 | `e2 sql --db <db> --query "SELECT ..." --json` | Query Postgres in a read-only transaction (tables and columns are `snake_case`, e.g. `encounter`, `provider_id`; enums are native Postgres text values). |
 | `e2 audit [--entity Encounter --id <id>] --json` | Inspect changes captured by Audit Inbox. |

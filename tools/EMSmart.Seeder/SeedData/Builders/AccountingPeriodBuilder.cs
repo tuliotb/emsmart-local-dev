@@ -32,6 +32,18 @@ public class AccountingPeriodBuilder : EntityBuilderBase<AccountingPeriod>
     {
         LazyInit();
         _entity!.Provider = provider;
+        _entity.ProviderId = provider.Id;
+        return this;
+    }
+
+    public AccountingPeriodBuilder ForDate(DateTime date)
+    {
+        LazyInit();
+        var start = new DateTime(date.Year, date.Month, 1, 0, 0, 0, DateTimeKind.Unspecified);
+        var end = start.AddMonths(1).AddDays(-1);
+        _entity!.Name = $"{start.Year:D4}{start.Month:D2}";
+        _entity.StartDate = start;
+        _entity.EndDate = end;
         return this;
     }
 
