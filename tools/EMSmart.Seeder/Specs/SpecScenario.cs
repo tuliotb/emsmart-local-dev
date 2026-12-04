@@ -385,8 +385,18 @@ internal sealed class SpecScenario(BuilderContext context, SeedSpec spec) : Mode
         var quantity = SpecValidator.ChargeQuantity(fixture);
         var cents = checked((int)((fixture.UnitPrice ?? SpecValidator.DefaultChargeUnitPrice) * 100));
         var total = checked((int)decimal.Round(cents * quantity, 0, MidpointRounding.AwayFromZero));
-        var transaction = await new EncounterTransactionBuilder(Context).WithEncounter(encounter).WithSequence(sequence)
-            .WithAccountingPeriod(period).AsPostedCharge(total).WithPostedAtTimestamp(Now).Build();
+        var status = SpecValidator.ParseEnum<EncounterTransactionStatus>(fixture.Status) ?? EncounterTransactionStatus.Posted;
+        var transactionBuilder = new EncounterTransactionBuilder(Context).WithEncounter(encounter).WithSequence(sequence)
+            .WithAccountingPeriod(period);
+        if (status == EncounterTransactionStatus.Pending)
+        {
+            transactionBuilder.AsPendingCharge(total).WithPostedAtTimestamp(Now);
+        }
+        else
+        {
+            transactionBuilder.AsPostedCharge(total).WithStatus(status).WithPostedAtTimestamp(Now);
+        }
+        var transaction = await transactionBuilder.Build();
         var attribute = new EncounterTransactionChargeAttributeBuilder(Context).WithTransaction(transaction)
             .WithCharge(charge).WithHcpcs(code).WithQuantity(quantity);
         attribute.BuildWithoutSave().UnitPrice = cents;

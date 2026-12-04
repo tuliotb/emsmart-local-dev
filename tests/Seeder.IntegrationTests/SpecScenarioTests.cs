@@ -92,9 +92,32 @@ public sealed class SpecScenarioTests
         var transaction = Assert.Single(db.EncounterTransactions);
         Assert.Equal(balance, transaction.BalanceAmount);
         Assert.Equal(EncounterTransactionType.Charge, transaction.Type);
+        Assert.Equal(EncounterTransactionStatus.Posted, transaction.Status);
         var attribute = Assert.Single(db.GetDbSet<EncounterTransactionChargeAttribute>());
         Assert.Equal((decimal)storedQuantity, attribute.Quantity);
         Assert.Equal(cents, attribute.UnitPrice);
+    }
+
+    [Fact]
+    public async Task ChargeRespectsPendingStatus()
+    {
+        await using var db = CreateContext();
+        var scenario = await CreateScenarioAsync(db);
+        var provider = new Provider();
+        var encounter = new Encounter { Provider = provider, Status = EncounterStatus.New };
+        var hcpcs = new HcpcsCode { Code = "A0427" };
+        db.AddRange(encounter, new Charge { HcpcsCode = hcpcs }, new AccountingPeriod { Provider = provider, IsOpen = true });
+        await db.SaveChangesAsync();
+
+        await scenario.AddChargeAsync(encounter, provider, new ChargeSpec
+        {
+            Hcpcs = "A0427", Quantity = 1, UnitPrice = 100m, Status = "Pending"
+        }, 1, CancellationToken.None);
+
+        var transaction = Assert.Single(db.EncounterTransactions);
+        Assert.Equal(EncounterTransactionStatus.Pending, transaction.Status);
+        Assert.NotNull(transaction.PostedAtTimestamp);
+        Assert.Equal(10000, transaction.BalanceAmount);
     }
 
     private static async Task<SpecScenario> CreateScenarioAsync(ApplicationDbContext db)

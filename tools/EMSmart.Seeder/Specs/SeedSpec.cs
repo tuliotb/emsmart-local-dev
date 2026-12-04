@@ -51,6 +51,7 @@ public sealed record ChargeSpec
     public required string Hcpcs { get; init; }
     public decimal? Quantity { get; init; }
     public decimal? UnitPrice { get; init; }
+    public string? Status { get; init; }
 }
 
 public sealed record EntitySpec

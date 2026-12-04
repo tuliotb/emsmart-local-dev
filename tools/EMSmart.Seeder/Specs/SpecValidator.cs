@@ -114,14 +114,19 @@ public static class SpecValidator
             {
                 throw Error($"{path}.diagnoses", "Each diagnosis needs a code or description.");
             }
-            if (encounter.Charges.Any(charge => charge is null || string.IsNullOrWhiteSpace(charge.Hcpcs) ||
+            for (var j = 0; j < encounter.Charges.Count; j++)
+            {
+                var charge = encounter.Charges[j];
+                if (charge is null || string.IsNullOrWhiteSpace(charge.Hcpcs) ||
                     charge.Hcpcs.Length > 5 || charge.Quantity is <= 0 or > int.MaxValue ||
                     charge.UnitPrice is < 0 or > 21474836.47m ||
                     ChargeQuantity(charge) <= 0 ||
                     (charge.UnitPrice ?? DefaultChargeUnitPrice) * ChargeQuantity(charge) > 21474836.47m ||
-                    (charge.UnitPrice is decimal price && decimal.Round(price, 2) != price)))
-            {
-                throw Error($"{path}.charges", "Each charge needs an HCPCS code of up to five characters, positive quantity, and a nonnegative price in dollars and cents.");
+                    (charge.UnitPrice is decimal price && decimal.Round(price, 2) != price))
+                {
+                    throw Error($"{path}.charges", "Each charge needs an HCPCS code of up to five characters, positive quantity, and a nonnegative price in dollars and cents.");
+                }
+                ValidateEnum<EncounterTransactionStatus>(charge.Status, $"{path}.charges[{j}].status");
             }
             if (encounter.Tags.Any(tag => string.IsNullOrWhiteSpace(tag) || tag.Length > 128 ||
                     tag.StartsWith(PinTagPrefix, StringComparison.OrdinalIgnoreCase) ||
@@ -291,7 +296,7 @@ public static class SpecValidator
             fields = new[] { "key", "levelOfService", "status", "responseType", "track", "step", "dateOfService", "encounterNumber", "mileage", "chiefComplaint", "provider", "payor", "patient" },
             notes = new[] { "body (required)", "category", "isPinned" },
             diagnoses = "Array of ICD-10 codes or diagnosis descriptions.",
-            charges = new[] { "hcpcs (required)", "quantity", "unitPrice (dollars)" },
+            charges = new[] { "hcpcs (required)", "quantity", "unitPrice (dollars)", "status (Pending|Posted)" },
             tags = "Array of tag names.",
             properties = "Object of mapped Encounter scalar properties. BadDebtBalance stores optional fixture metadata in dollars for backends that support the encounter tag."
         },
