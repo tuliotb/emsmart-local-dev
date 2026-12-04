@@ -8,7 +8,6 @@ namespace EMSmart.Seeder.IntegrationTests;
 public sealed class SeedScenarioParameterValidatorTests
 {
     private static SeedScenarioDescriptor Realistic => new ScenarioCatalog().Describe("realistic-population")!;
-    private static SeedScenarioDescriptor Billing => new ScenarioCatalog().Describe("billing-rules")!;
     private static JsonElement Json(string value) => JsonDocument.Parse(value).RootElement.Clone();
 
     [Fact]
@@ -76,14 +75,14 @@ public sealed class SeedScenarioParameterValidatorTests
     [Fact]
     public void AcceptsStringClrAndJsonAndRejectsNonStrings()
     {
-        foreach (var value in new object?[] { "ALS", Json("\"BLS\"") })
+        foreach (var value in new object?[] { "Diverse", Json("\"TraumaFocus\"") })
         {
-            Assert.True(SeedScenarioParameterValidator.TryValidate(new ScenarioCatalog().Describe("bls-als-rule")!, new Dictionary<string, object?> { ["levelOfService"] = value }, out var values, out _));
-            Assert.IsType<string>(values["levelOfService"]);
+            Assert.True(SeedScenarioParameterValidator.TryValidate(Realistic, new Dictionary<string, object?> { ["mixStrategy"] = value }, out var values, out _));
+            Assert.IsType<string>(values["mixStrategy"]);
         }
         foreach (var value in new object?[] { 1, true, new object(), Json("1") })
         {
-            Assert.False(SeedScenarioParameterValidator.TryValidate(new ScenarioCatalog().Describe("bls-als-rule")!, new Dictionary<string, object?> { ["levelOfService"] = value }, out _, out _));
+            Assert.False(SeedScenarioParameterValidator.TryValidate(Realistic, new Dictionary<string, object?> { ["mixStrategy"] = value }, out _, out _));
         }
     }
 
@@ -91,25 +90,13 @@ public sealed class SeedScenarioParameterValidatorTests
     public void EnforcesChoicesCountsDefaultsRequiredAndDefinitionTypes()
     {
         Assert.False(SeedScenarioParameterValidator.TryValidate(Realistic, new Dictionary<string, object?> { ["mixStrategy"] = "invalid" }, out _, out _));
-        Assert.False(SeedScenarioParameterValidator.TryValidate(new ScenarioCatalog().Describe("bls-als-rule")!, new Dictionary<string, object?> { ["levelOfService"] = "invalid" }, out _, out _));
         Assert.False(SeedScenarioParameterValidator.TryValidate(Realistic, new Dictionary<string, object?> { ["encounterCount"] = 0 }, out _, out _));
         AssertAcceptedInt(1000);
         AssertRejectedInt(1001);
-        Assert.True(SeedScenarioParameterValidator.TryValidate(Billing, new Dictionary<string, object?>(), out _, out _));
-        Assert.False(SeedScenarioParameterValidator.TryValidate(Billing, new Dictionary<string, object?> { ["postApprovalCount"] = 1000, ["postCreationCount"] = 1 }, out _, out _));
         var required = new SeedScenarioDescriptor("required", "", new[] { new SeedParameterDefinition("value", "string", null, "", true) }, Array.Empty<string>());
         Assert.False(SeedScenarioParameterValidator.TryValidate(required, new Dictionary<string, object?>(), out _, out _));
         var unsupported = new SeedScenarioDescriptor("unsupported", "", new[] { new SeedParameterDefinition("value", "decimal", null, "", false) }, Array.Empty<string>());
         Assert.False(SeedScenarioParameterValidator.TryValidate(unsupported, new Dictionary<string, object?> { ["value"] = "1" }, out _, out _));
-    }
-
-    [Fact]
-    public void PostTrackChangeRule_AppliesThreeBucketMultiplierToCountsAndDefaults()
-    {
-        var descriptor = new ScenarioCatalog().Describe("post-track-change-rule")!;
-        Assert.True(SeedScenarioParameterValidator.TryValidate(descriptor, new Dictionary<string, object?>(), out _, out _));
-        Assert.True(SeedScenarioParameterValidator.TryValidate(descriptor, new Dictionary<string, object?> { ["encounterCount"] = 333 }, out _, out _));
-        Assert.False(SeedScenarioParameterValidator.TryValidate(descriptor, new Dictionary<string, object?> { ["encounterCount"] = 334 }, out _, out _));
     }
 
     private static void AssertAcceptedInt(object value) => Assert.True(SeedScenarioParameterValidator.TryValidate(Realistic, new Dictionary<string, object?> { ["encounterCount"] = value }, out var values, out _) && values["encounterCount"] is int);

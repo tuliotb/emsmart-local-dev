@@ -11,7 +11,6 @@ internal sealed record CliCommand(
     string? RecipePath,
     SeedRunRequest? RunRequest,
     bool YesFlag,
-    int? UiPort = null,
     string? ConnectionString = null,
     string? SpecJson = null,
     string? SpecPath = null,

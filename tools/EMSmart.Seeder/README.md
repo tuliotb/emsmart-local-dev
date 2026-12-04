@@ -447,7 +447,7 @@ tools/EMSmart.Seeder/SeedData/Scenarios/
 
 Use existing builders and `BuilderContext.GetOrCreate...` helpers. Call `BasicDataHelper.EnsureAsync(...)` when the scenario depends on the common baseline.
 
-A good reference implementation is [`EncounterAdvancementWorkflowScenario.cs`](SeedData/Scenarios/EncounterAdvancementWorkflowScenario.cs). It demonstrates deterministic encounter numbers, baseline reuse, all three run modes, narrow cleanup, and execution through the shared lifecycle.
+A good reference implementation is [`BasicDataScenario.cs`](SeedData/Scenarios/BasicDataScenario.cs) or [`RealisticPopulationScenario.cs`](SeedData/Scenarios/RealisticPopulationScenario.cs). They demonstrate baseline reuse, deterministic seeding, and execution through the shared lifecycle.
 
 The important lifecycle shape is:
 

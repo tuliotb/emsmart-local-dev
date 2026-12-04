@@ -71,23 +71,10 @@ public class CliParserTests
     [Fact]
     public void Parse_Describe_ReturnsScenarioName()
     {
-        var command = ParseSuccess("describe", "post-track-change-rule");
+        var command = ParseSuccess("describe", "realistic-population");
 
         Assert.Equal("describe", command.Verb);
-        Assert.Equal("post-track-change-rule", command.ScenarioName);
-    }
-
-    [Theory]
-    [InlineData(5111)]
-    [InlineData(6123)]
-    public void Parse_Ui_ReturnsConfiguredPort(int port)
-    {
-        var command = port == 5111
-            ? ParseSuccess("ui")
-            : ParseSuccess("ui", "--port", port.ToString());
-
-        Assert.Equal("ui", command.Verb);
-        Assert.Equal(port, command.UiPort);
+        Assert.Equal("realistic-population", command.ScenarioName);
     }
 
     [Fact]
@@ -95,7 +82,7 @@ public class CliParserTests
     {
         var command = ParseSuccess(
             "run",
-            "--scenario", "credit-posting",
+            "--scenario", "realistic-population",
             "--mode", "Append",
             "--seed", "9876",
             "--tenant", "EMS|MC",
@@ -104,7 +91,7 @@ public class CliParserTests
 
         Assert.Equal("run", command.Verb);
         Assert.NotNull(command.RunRequest);
-        Assert.Equal("credit-posting", command.RunRequest!.Scenario);
+        Assert.Equal("realistic-population", command.RunRequest!.Scenario);
         Assert.Equal(SeedRunMode.Append, command.RunRequest.Mode);
         Assert.Equal(9876, command.RunRequest.FakerSeed);
         Assert.Equal("5", command.RunRequest.Parameters["encounterCount"]);
@@ -126,7 +113,7 @@ public class CliParserTests
     {
         var command = ParseSuccess(
             "run",
-            "--scenario", "credit-posting",
+            "--scenario", "realistic-population",
             "--connection-string=Host=localhost;Database=ems-dev;Username=postgres;Password=root123");
 
         Assert.Contains("Host=localhost", command.RunRequest!.ConnectionString);
@@ -137,7 +124,7 @@ public class CliParserTests
     {
         var command = ParseSuccess(
             "run",
-            "--scenario", "credit-posting",
+            "--scenario", "realistic-population",
             "--mode", "reset-scenario",
             "--yes");
 
@@ -175,8 +162,6 @@ public class CliParserTests
     {
         { Array.Empty<string>(), "command is required" },
         { new[] { "unknown" }, "Unknown command" },
-        { new[] { "ui", "--port", "80" }, "between 1024" },
-        { new[] { "ui", "--other", "5111" }, "Usage" },
         { new[] { "list", "extra" }, "does not accept" },
         { new[] { "describe" }, "exactly one" },
         { new[] { "describe", "one", "two" }, "exactly one" },

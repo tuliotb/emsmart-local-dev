@@ -188,7 +188,7 @@ public sealed class SeedScenarioRunnerTransactionTests : IAsyncLifetime
         var billingInvoked = false;
         await using var fixture = CreateFixture(
             new TestScenario("basic", ScenarioOutcome.FailedReport),
-            new TestScenario("billing-rules", ScenarioOutcome.Success, () => billingInvoked = true));
+            new TestScenario("realistic-population", ScenarioOutcome.Success, () => billingInvoked = true));
         var reports = await fixture.Runner.RunDefaultBaselineAsync(fixture.RunContext);
         Assert.Single(reports);
         Assert.False(billingInvoked);
@@ -273,7 +273,7 @@ public sealed class SeedScenarioRunnerTransactionTests : IAsyncLifetime
     [Fact]
     public async Task Second_baseline_failure_preserves_first_commit()
     {
-        await using var fixture = CreateFixture(new TestScenario("basic", ScenarioOutcome.Success), new TestScenario("billing-rules", ScenarioOutcome.FailedReport));
+        await using var fixture = CreateFixture(new TestScenario("basic", ScenarioOutcome.Success), new TestScenario("realistic-population", ScenarioOutcome.FailedReport));
         var reports = await fixture.Runner.RunDefaultBaselineAsync(fixture.RunContext);
         Assert.Equal(2, reports.Count);
         Assert.True(reports[0].Succeeded);
@@ -307,11 +307,11 @@ public sealed class SeedScenarioRunnerTransactionTests : IAsyncLifetime
     [Fact]
     public async Task Baseline_reports_counts_and_keys_per_scenario()
     {
-        await using var fixture = CreateFixture(new TestScenario("basic", ScenarioOutcome.Success), new TestScenario("billing-rules", ScenarioOutcome.Success));
+        await using var fixture = CreateFixture(new TestScenario("basic", ScenarioOutcome.Success), new TestScenario("realistic-population", ScenarioOutcome.Success));
         var reports = await fixture.Runner.RunDefaultBaselineAsync(fixture.RunContext);
         Assert.All(reports, report => Assert.Equal(1, report.EntityCounts["Probe"]));
         Assert.Equal(new[] { "Probe.Name=basic" }, reports[0].GeneratedKeys);
-        Assert.Equal(new[] { "Probe.Name=billing-rules" }, reports[1].GeneratedKeys);
+        Assert.Equal(new[] { "Probe.Name=realistic-population" }, reports[1].GeneratedKeys);
     }
 
     private RunnerFixture CreateFixture(params ISeedScenario[] scenarios) => new(_container.GetConnectionString(), CancellationToken.None, scenarios);

@@ -6,7 +6,6 @@ using EMSmartApi.Domain.Entities;
 using EMSmartApi.Infrastructure.Persistence.SeedDataV2.Abstractions;
 using EMSmartApi.Infrastructure.Persistence.SeedDataV2.Builders;
 using EMSmartApi.Infrastructure.Persistence.SeedDataV2.Core;
-using EMSmartApi.Infrastructure.Persistence.SeedDataV2.Presets;
 using EMSmartApi.Infrastructure.Persistence.SeedDataV2.ReferenceData;
 using EMSmartApi.Infrastructure.Persistence.SeedDataV2.Registry;
 using EMSmartCommon.Enums;
@@ -287,45 +286,6 @@ public sealed class SeederDatabaseIntegrationTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task PatientPresets_CoverageMatchesAgeProfile_WithReferenceData()
-    {
-        await ImportReferenceDataAndGetCounts();
-
-        var (provider, context) = DbContextFactory.Create(ConnectionString);
-        try
-        {
-            var builderContext = new BuilderContext(context, seed: 11223);
-            await BasicDataHelper.RegisterExistingReferenceData(builderContext);
-
-            var geriatric = await (await new PatientBuilder(builderContext)
-                    .ApplyGeriatricMedicareProfile(UsStateCode.NC))
-                .Build();
-            var pediatric = await (await new PatientBuilder(builderContext)
-                    .ApplyPediatricMedicaidProfile(UsStateCode.NC))
-                .Build();
-
-            var geriatricPayor = await context.PatientCoverages
-                .Where(pc => pc.PatientId == geriatric.Id && pc.Order == 1)
-                .Join(context.Payors, pc => pc.PayorId, p => p.Id, (_, p) => p.InternalName)
-                .SingleAsync();
-            var pediatricPayor = await context.PatientCoverages
-                .Where(pc => pc.PatientId == pediatric.Id && pc.Order == 1)
-                .Join(context.Payors, pc => pc.PayorId, p => p.Id, (_, p) => p.InternalName)
-                .SingleAsync();
-
-            Assert.Equal(UsStateCode.NC, geriatric.ResidenceState);
-            Assert.Equal(UsStateCode.NC, pediatric.ResidenceState);
-            Assert.Contains("MEDICARE", geriatricPayor, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("MEDICAID", pediatricPayor, StringComparison.OrdinalIgnoreCase);
-        }
-        finally
-        {
-            await context.DisposeAsync();
-            await provider.DisposeAsync();
-        }
-    }
-
-    [Fact]
     public async Task RealisticPopulationScenario_WithReferenceData_CreatesGeographicPatientsAndUsesImportedEntities()
     {
         var parameters = new Dictionary<string, object?>
@@ -566,15 +526,17 @@ public sealed class SeederDatabaseIntegrationTests : IAsyncLifetime
     {
         const int fakerSeed = 731992;
         var parameters = new Dictionary<string, object?> { ["encounterCount"] = 1 };
-        await RunScenario("credit-posting", SeedRunMode.Upsert, parameters, fakerSeed);
+        await RunScenario("realistic-population", SeedRunMode.Upsert, parameters, fakerSeed);
 
-        var seedIdentity = EncounterNumberGenerator.NormalizeSeedIdentity($"SEED-CP-{fakerSeed}-001");
         var (provider, context) = DbContextFactory.Create(ConnectionString);
+        string seedIdentity;
         try
         {
             var collidingEncounter = await context.Encounters
                 .SingleAsync(e => e.LegacySystem == EncounterNumberGenerator.SeedLegacySystem
-                    && e.LegacyAccountId == seedIdentity);
+                    && e.LegacyAccountId != null
+                    && e.LegacyAccountId.StartsWith("SEED-RP-"));
+            seedIdentity = collidingEncounter.LegacyAccountId!;
             collidingEncounter.LegacySystem = "External.Import";
             collidingEncounter.EncounterNumber = EncounterNumberGenerator.Create(
                 DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Unspecified),
@@ -587,7 +549,7 @@ public sealed class SeederDatabaseIntegrationTests : IAsyncLifetime
             await provider.DisposeAsync();
         }
 
-        var report = await RunScenario("credit-posting", SeedRunMode.Upsert, parameters, fakerSeed);
+        var report = await RunScenario("realistic-population", SeedRunMode.Upsert, parameters, fakerSeed);
 
         var (verificationProvider, verificationContext) = DbContextFactory.Create(ConnectionString);
         try
@@ -617,13 +579,13 @@ public sealed class SeederDatabaseIntegrationTests : IAsyncLifetime
             var parameters = new Dictionary<string, object?> { ["encounterCount"] = 2 };
 
             var upsert = new SeedRunContext(builderContext, 11223, "EMS|MC", SeedRunMode.Upsert, "first", parameters);
-            await runner.RunAsync("credit-posting", upsert);
+            await runner.RunAsync("realistic-population", upsert);
             var reset = new SeedRunContext(
                 builderContext, 11223, "EMS|MC", SeedRunMode.ResetScenario, "reset", parameters,
                 allowDestructiveOperations: true);
-            var resetReport = await runner.RunAsync("credit-posting", reset);
+            var resetReport = await runner.RunAsync("realistic-population", reset);
 
-            Assert.Equal(2, await context.Encounters.CountAsync(e => e.LegacyAccountId != null && e.LegacyAccountId.StartsWith("SEED-CP-")));
+            Assert.Equal(2, await context.Encounters.CountAsync(e => e.LegacyAccountId != null && e.LegacyAccountId.StartsWith("SEED-RP-")));
             Assert.Equal(2, resetReport.Metrics["EncountersCreated"]);
             Assert.Equal(0, resetReport.Metrics["EncountersReused"]);
         }
@@ -639,30 +601,6 @@ public sealed class SeederDatabaseIntegrationTests : IAsyncLifetime
     {
         var cases = new[]
         {
-            new ScenarioCase("billing-rules", "SEED-BR-", 3, new Dictionary<string, object?>
-            {
-                ["postApprovalCount"] = 1,
-                ["postCreationCount"] = 1,
-                ["postEligibilityCount"] = 1
-            }),
-            new ScenarioCase("post-track-change-rule", "SEED-PTC-", 3, new Dictionary<string, object?>
-            {
-                ["encounterCount"] = 1,
-                ["referenceDataProfile"] = "local-default"
-            }),
-            new ScenarioCase("payor-state", "SEED-MPS-", 1, new Dictionary<string, object?>
-            {
-                ["encounterCount"] = 1
-            }),
-            new ScenarioCase("credit-posting", "SEED-CP-", 1, new Dictionary<string, object?>
-            {
-                ["encounterCount"] = 1
-            }),
-            new ScenarioCase("encounter-advancement", "SEED-EA-", 1, new Dictionary<string, object?>
-            {
-                ["encounterCount"] = 1
-            }),
-            new ScenarioCase("air-transport-narrative-rule", "SEED-ATR-", 2, new Dictionary<string, object?>()),
             new ScenarioCase("realistic-population", "SEED-RP-", 2, new Dictionary<string, object?>
             {
                 ["encounterCount"] = 2,
@@ -697,77 +635,6 @@ public sealed class SeederDatabaseIntegrationTests : IAsyncLifetime
 
             await RunScenario(scenarioCase.Name, SeedRunMode.ResetScenario, scenarioCase.Parameters);
             Assert.Equal(scenarioCase.ExpectedCountAfterRun, await CountEncounters(scenarioCase.SeedIdentityPrefix));
-        }
-    }
-
-    [Fact]
-    public async Task AirTransportNarrativeRuleScenario_SeedsCompleteAndMissingCoordinates()
-    {
-        await RunScenario(
-            "air-transport-narrative-rule",
-            SeedRunMode.ResetScenario,
-            new Dictionary<string, object?>());
-
-        var (provider, context) = DbContextFactory.Create(ConnectionString);
-        try
-        {
-            var encounters = await context.Encounters
-                .AsNoTracking()
-                .Include(candidate => candidate.PrimaryPayor)
-                .Include(candidate => candidate.Provider)
-                .Include(candidate => candidate.Track)!
-                    .ThenInclude(track => track!.TrackStepConfigurations)
-                .Include(candidate => candidate.EncounterTransactions)!
-                    .ThenInclude(transaction => transaction.EncounterTransactionChargeAttributes)
-                .Where(candidate => candidate.LegacyAccountId != null
-                    && candidate.LegacyAccountId.StartsWith("SEED-ATR-"))
-                .OrderBy(candidate => candidate.LegacyAccountId)
-                .ToListAsync();
-
-            Assert.Equal(2, encounters.Count);
-            Assert.True(await context.EncounterNoteCategories.AnyAsync(
-                category => category.Name == "Billing Rules - LCD/PBV"));
-            Assert.All(encounters, encounter =>
-            {
-                Assert.Equal(EncounterStatus.Pending, encounter.Status);
-                Assert.Null(encounter.LegacySystem); // Native approval must route through BillingRulesEnqueuer.
-                Assert.Equal("CA MEDICAID - MEDI-CAL", encounter.PrimaryPayor!.InternalName);
-                Assert.True(encounter.Provider!.IsCapturingGpsCoordinates);
-                Assert.True(encounter.Provider.IsAcceptingMileageOnlyCharges);
-                Assert.NotNull(encounter.OriginLocationId);
-                Assert.NotNull(encounter.DestinationLocationId);
-                Assert.Equal("95814-1234", encounter.OriginZipCode);
-                Assert.Equal("95814-1234", encounter.DestinationZipCode);
-                Assert.Equal(SignatureType.Release_Assign, encounter.SignatureType);
-                Assert.Equal(TransportReason.A, encounter.TransportReason);
-                Assert.NotNull(encounter.StepId);
-                Assert.Contains(encounter.Track!.TrackStepConfigurations!, step => step.StepId == encounter.StepId);
-
-                var transaction = Assert.Single(encounter.EncounterTransactions!);
-                Assert.Equal(EncounterTransactionType.Charge, transaction.Type);
-                Assert.Equal(EncounterTransactionStatus.Posted, transaction.Status);
-                Assert.False(transaction.IsReversed);
-                Assert.Equal(10000, transaction.BalanceAmount);
-                Assert.Equal(10000, Assert.Single(transaction.EncounterTransactionChargeAttributes!).UnitPrice);
-                Assert.Equal("A0435", Assert.Single(transaction.EncounterTransactionChargeAttributes!).Hcpcs);
-            });
-
-            var complete = encounters[0];
-            Assert.Equal(38.57125m, complete.OriginLatitude);
-            Assert.Equal(-121.49695m, complete.OriginLongitude);
-            Assert.Equal(38.55356667m, complete.DestinationLatitude);
-            Assert.Equal(-121.44271667m, complete.DestinationLongitude);
-
-            var missing = encounters[1];
-            Assert.Null(missing.OriginLatitude);
-            Assert.Null(missing.OriginLongitude);
-            Assert.Null(missing.DestinationLatitude);
-            Assert.Null(missing.DestinationLongitude);
-        }
-        finally
-        {
-            await context.DisposeAsync();
-            await provider.DisposeAsync();
         }
     }
 

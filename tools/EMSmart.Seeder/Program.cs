@@ -94,13 +94,6 @@ public static class Program
                 case "rebuild":
                     return await HandleDatabaseOperation(command, cts.Token);
 
-                case "ui":
-                    using (var webHost = new WebHost(command.UiPort ?? 5111, catalog))
-                    {
-                        await webHost.StartAsync(cts.Token);
-                    }
-                    return 0;
-
                 default:
                     Console.Error.WriteLine($"Unknown command: {command.Verb}");
                     return 1;

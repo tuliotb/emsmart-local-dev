@@ -114,7 +114,7 @@ public sealed class ProgramConsoleTests
             Console.SetIn(new StringReader(input));
             Console.SetOut(new StringWriter());
             Console.SetError(new StringWriter());
-            var result = await Program.Main(new[] { "run", "--scenario", "billing-rules", "--mode", "reset-scenario", "Host=localhost;Database=ems-dev;Username=test;Password=test" });
+            var result = await Program.Main(new[] { "run", "--scenario", "realistic-population", "--mode", "reset-scenario", "Host=localhost;Database=ems-dev;Username=test;Password=test" });
             Assert.Equal(2, result);
         }
         finally
@@ -129,7 +129,7 @@ public sealed class ProgramConsoleTests
     public async Task UnsupportedModeIsRejectedBeforeConnectionOrResetPrompt()
     {
         var (exitCode, output, error) = await RunAsync(
-            "run", "--scenario", "hcpcs-et-rule", "--mode", "reset-scenario", "--yes",
+            "run", "--scenario", "basic", "--mode", "reset-scenario", "--yes",
             "Host=unreachable.invalid;Database=ems-dev;Username=test;Password=test");
 
         Assert.Equal(1, exitCode);

@@ -29,7 +29,6 @@ internal static class CliParser
             "run" => ParseRun(args),
             "clean" => ParseDatabaseOperation(args, "clean"),
             "rebuild" => ParseDatabaseOperation(args, "rebuild"),
-            "ui" => ParseUi(args),
             _ => CliParseResult.Failed($"Unknown command '{args[0]}'.")
         };
     }
@@ -142,26 +141,6 @@ internal static class CliParser
         }
 
         return CliParseResult.Succeeded(new CliCommand("describe", args[1], null, null, false));
-    }
-
-    private static CliParseResult ParseUi(string[] args)
-    {
-        if (args.Length == 1)
-        {
-            return CliParseResult.Succeeded(new CliCommand("ui", null, null, null, false, 5111));
-        }
-
-        if (args.Length != 3 || !args[1].Equals("--port", StringComparison.OrdinalIgnoreCase))
-        {
-            return CliParseResult.Failed("Usage: ui [--port <number>].");
-        }
-
-        if (!int.TryParse(args[2], out var port) || port is < 1024 or > 65535)
-        {
-            return CliParseResult.Failed("The UI port must be between 1024 and 65535.");
-        }
-
-        return CliParseResult.Succeeded(new CliCommand("ui", null, null, null, false, port));
     }
 
     private static CliParseResult ParseRun(string[] args)
@@ -454,7 +433,6 @@ internal static class CliParser
         Console.WriteLine("  dotnet run -- run (--spec <json> | --spec-file <path>) [options]");
         Console.WriteLine("  dotnet run -- clean [--yes]");
         Console.WriteLine("  dotnet run -- rebuild [--yes]");
-        Console.WriteLine("  dotnet run -- ui [--port 5111]");
         Console.WriteLine();
         Console.WriteLine("Run options:");
         Console.WriteLine("  --scenario <name>        Scenario to run");

@@ -166,7 +166,7 @@ public sealed class SeedScenarioRunner
             return reports;
         }
 
-        reports.Add(await RunAsync("billing-rules", context, cancellationToken));
+        reports.Add(await RunAsync("realistic-population", context, cancellationToken));
 
         return reports;
     }

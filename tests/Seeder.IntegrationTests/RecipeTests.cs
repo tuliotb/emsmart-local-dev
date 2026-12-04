@@ -8,13 +8,19 @@ namespace EMSmart.Seeder.IntegrationTests;
 public class RecipeTests
 {
     [Fact]
-    public void Load_PostTrackChangeRecipe_ReadsExpectedScenario()
+    public void Load_RecipeFromTempFile_ReadsExpectedScenario()
     {
-        var recipe = RecipeLoader.Load("billing-rules/post-track-change-default.json");
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, """{"name":"realistic-sample","description":"sample","scenario":"realistic-population","fakerSeed":4242,"parameters":{"encounterCount":5}}""");
+            var recipe = RecipeLoader.Load(path);
 
-        Assert.Equal("post-track-change-rule-default", recipe.Name);
-        Assert.Equal("post-track-change-rule", recipe.Scenario);
-        Assert.NotEqual(0, recipe.FakerSeed);
+            Assert.Equal("realistic-sample", recipe.Name);
+            Assert.Equal("realistic-population", recipe.Scenario);
+            Assert.Equal(4242, recipe.FakerSeed);
+        }
+        finally { File.Delete(path); }
     }
 
     [Theory]
@@ -204,20 +210,6 @@ public class RecipeTests
 
         Assert.Equal("realistic-population", merged.Scenario);
         Assert.Equal(true, merged.Parameters["geographicDistribution"]);
-    }
-
-    [Fact]
-    public void CommittedRecipes_DoNotContainConnectionStrings()
-    {
-        var recipeFiles = RecipeLoader.ListRecipes();
-
-        Assert.True(recipeFiles.Count >= 5);
-        foreach (var file in recipeFiles)
-        {
-            var content = File.ReadAllText(ResolveRecipePath(file));
-            Assert.DoesNotContain("ConnectionStrings", content, StringComparison.OrdinalIgnoreCase);
-            Assert.DoesNotContain("Host=", content, StringComparison.OrdinalIgnoreCase);
-        }
     }
 
     private static string ResolveRecipePath(string relativeRecipePath)

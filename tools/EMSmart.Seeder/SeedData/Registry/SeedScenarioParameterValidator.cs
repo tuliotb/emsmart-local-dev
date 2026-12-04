@@ -67,19 +67,6 @@ public static class SeedScenarioParameterValidator
                 }
             }
 
-            if (definition.Name is "levelOfService")
-            {
-                var choices = new[] { "BLS", "ALS" };
-                value = choices.FirstOrDefault(choice => choice.Equals((string)value!, StringComparison.OrdinalIgnoreCase));
-
-                if (value is null)
-                {
-                    normalized = result;
-                    error = "Invalid levelOfService.";
-                    return false;
-                }
-            }
-
             result[definition.Name] = value;
         }
 
@@ -98,11 +85,6 @@ public static class SeedScenarioParameterValidator
             .Sum(parameter => (long)(result.TryGetValue(parameter.Name, out var value)
                 ? (int)value!
                 : parameter.DefaultValue is int defaultValue ? defaultValue : 0));
-
-        if (descriptor.Name.Equals("post-track-change-rule", StringComparison.OrdinalIgnoreCase))
-        {
-            total *= 3;
-        }
 
         if (total > 1000)
         {

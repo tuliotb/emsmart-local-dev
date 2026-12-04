@@ -2,7 +2,6 @@ using EMSmartApi.Infrastructure.Persistence.SeedDataV2.Abstractions;
 using EMSmartApi.Infrastructure.Persistence.SeedDataV2.Core;
 using EMSmartApi.Infrastructure.Persistence.SeedDataV2.ReferenceData;
 using EMSmartApi.Infrastructure.Persistence.SeedDataV2.Scenarios;
-using EMSmartApi.Infrastructure.Persistence.SeedDataV2.Scenarios.SpecificRules;
 
 namespace EMSmartApi.Infrastructure.Persistence.SeedDataV2.Registry;
 
@@ -32,73 +31,6 @@ public sealed class SeedScenarioRegistry
             Array.Empty<SeedParameterDefinition>(),
             new[] { "Upsert", "Append" },
             ctx => new BasicDataScenario(ctx));
-
-        Register(
-            "billing-rules",
-            "Billing rules baseline: post-approval, post-creation, and post-eligibility encounters.",
-            new[]
-            {
-                new SeedParameterDefinition("postApprovalCount", "int", 10, "Number of post-approval encounters to create.", false),
-                new SeedParameterDefinition("postCreationCount", "int", 5, "Number of post-creation encounters to create.", false),
-                new SeedParameterDefinition("postEligibilityCount", "int", 3, "Number of post-eligibility encounters to create.", false)
-            },
-            new[] { "Upsert", "Append", "ResetScenario" },
-            ctx => new BillingRulesScenario(ctx));
-        Alias("billing-baseline", "billing-rules");
-
-        Register(
-            "post-track-change-rule",
-            "Encounter data for post-track-change billing rule testing.",
-            new[] { new SeedParameterDefinition("encounterCount", "int", 3, "Number of encounters to create per post-track-change rule bucket.", false) },
-            new[] { "Upsert", "Append", "ResetScenario" },
-            ctx => new PostTrackChangeRuleScenario(ctx));
-
-        Register(
-            "medicare-payor-state-rule",
-            "Medicare payor-state billing rule data with mismatched provider/payor states.",
-            new[] { new SeedParameterDefinition("encounterCount", "int", 3, "Number of payor-state mismatch encounters to create.", false) },
-            new[] { "Upsert", "Append", "ResetScenario" },
-            ctx => new MedicarePayorStateRuleScenario(ctx));
-        Alias("payor-state", "medicare-payor-state-rule");
-
-        Register(
-            "hcpcs-et-rule",
-            "HCPCS ET billing rule testing data.",
-            new[] { new SeedParameterDefinition("encounterCount", "int", 3, "Number of HCPCS ET encounters to create.", false) },
-            new[] { "Append" },
-            ctx => new HcpcsEtRuleScenario(ctx));
-
-        Register(
-            "bls-als-rule",
-            "BLS/ALS level-of-service billing rule testing data.",
-            new[]
-            {
-                new SeedParameterDefinition("encounterCount", "int", 1, "Number of BLS/ALS encounters to create.", false),
-                new SeedParameterDefinition("levelOfService", "string", "BLS", "BLS or ALS.", false)
-            },
-            new[] { "Append" },
-            ctx => new BlsAlsRuleScenario(ctx));
-
-        Register(
-            "air-transport-narrative-rule",
-            "Pending Medi-Cal air-transport encounters with complete and missing GPS coordinates for narrative rule testing.",
-            Array.Empty<SeedParameterDefinition>(),
-            new[] { "Upsert", "Append", "ResetScenario" },
-            ctx => new AirTransportNarrativeRuleScenario(ctx));
-
-        Register(
-            "credit-posting",
-            "Credit posting workflow seed with posted charges and partial credits.",
-            new[] { new SeedParameterDefinition("encounterCount", "int", 3, "Number of credit-posting encounters to create.", false) },
-            new[] { "Upsert", "Append", "ResetScenario" },
-            ctx => new CreditPostingWorkflowScenario(ctx));
-
-        Register(
-            "encounter-advancement",
-            "Encounter advancement workflow seed with a deterministic track/step chain.",
-            new[] { new SeedParameterDefinition("encounterCount", "int", 3, "Number of encounter-advancement encounters to create.", false) },
-            new[] { "Upsert", "Append", "ResetScenario" },
-            ctx => new EncounterAdvancementWorkflowScenario(ctx));
 
         Register(
             "realistic-population",

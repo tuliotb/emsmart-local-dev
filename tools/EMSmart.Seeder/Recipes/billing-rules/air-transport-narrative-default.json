@@ -1,9 +1,0 @@
-{
-  "name": "air-transport-narrative-default",
-  "description": "Creates pending Medi-Cal air-transport encounters with complete and missing GPS coordinates.",
-  "scenario": "air-transport-narrative-rule",
-  "mode": "upsert",
-  "fakerSeed": 21222,
-  "tenant": "EMS|MC",
-  "parameters": {}
-}

@@ -112,12 +112,12 @@ internal static class SeedDatabaseOperations
             Guid.NewGuid().ToString("N"),
             new Dictionary<string, object?>());
         var runner = new SeedScenarioRunner(new SeedScenarioRegistry(builderContext));
-        var report = await runner.RunAsync("billing-rules", runContext, cancellationToken);
+        var report = await runner.RunAsync("basic", runContext, cancellationToken);
         if (!report.Succeeded)
         {
             throw new InvalidOperationException("The database was rebuilt, but default baseline seeding failed.");
         }
 
-        Console.WriteLine("Database rebuilt and default baseline seeded. Restart database-backed Aspire resources before using them.");
+        Console.WriteLine("Database rebuilt and basic reference data seeded.");
     }
 }
