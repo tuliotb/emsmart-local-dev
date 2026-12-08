@@ -1,8 +1,0 @@
-[
-  {"id": 1, "name": "No Bill Sent", "is_enabled": true},
-  {"id": 2, "name": "Sent 1st Invoice", "is_enabled": true},
-  {"id": 3, "name": "Sent to Medicaid", "is_enabled": true},
-  {"id": 8, "name": "Sent 2nd Invoice", "is_enabled": true},
-  {"id": 11, "name": "Claim Submitted", "is_enabled": true},
-  {"id": 12, "name": "Claim Accepted", "is_enabled": true}
-]

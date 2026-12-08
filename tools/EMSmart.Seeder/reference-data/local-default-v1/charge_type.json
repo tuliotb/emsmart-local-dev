@@ -1,6 +1,0 @@
-[
-  {"id": 1, "name": "ALS Base Rates", "is_enabled": true},
-  {"id": 2, "name": "Mileage", "is_enabled": true},
-  {"id": 4, "name": "Other Charges", "is_enabled": true},
-  {"id": 5, "name": "BLS Base Rates", "is_enabled": true}
-]

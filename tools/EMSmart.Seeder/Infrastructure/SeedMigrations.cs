@@ -25,6 +25,6 @@ internal static class SeedMigrations
 
     public static SeedValidationException MigrationRequired(string message) =>
         new("migrate", null, null, message,
-            "Run development/e2 migrate against the intended local database before seeding. Rebuild requires a Seeder build with migrations.",
+            "Run 'development/e2 db-init --db <name>' to create and migrate a local database, or 'development/e2 migrate --db <name>' for an existing one, then seed again.",
             "migrations_required");
 }

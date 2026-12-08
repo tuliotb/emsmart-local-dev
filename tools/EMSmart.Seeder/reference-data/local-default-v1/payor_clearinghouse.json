@@ -1,5 +1,0 @@
-[
-  {"id": 1, "payor_id": 1446, "clearinghouse_id": 7, "clearinghouse_payor_id": "11502", "primary_professional_track_id": 241, "secondary_professional_track_id": 241, "primary_institutional_track_id": null, "secondary_institutional_track_id": null},
-  {"id": 2, "payor_id": 1438, "clearinghouse_id": 167, "clearinghouse_payor_id": "NCMCD", "primary_professional_track_id": 114, "secondary_professional_track_id": 55, "primary_institutional_track_id": null, "secondary_institutional_track_id": null},
-  {"id": 3, "payor_id": 223, "clearinghouse_id": 8, "clearinghouse_payor_id": "NCBCBS", "primary_professional_track_id": 109, "secondary_professional_track_id": 109, "primary_institutional_track_id": null, "secondary_institutional_track_id": null}
-]

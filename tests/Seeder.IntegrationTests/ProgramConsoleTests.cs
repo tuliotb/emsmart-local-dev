@@ -45,6 +45,7 @@ public sealed class ProgramConsoleTests
         Assert.Equal("Id", Assert.Single(schema.GetProperty("primaryKey").EnumerateArray()).GetString());
         var outcome = Assert.Single(schema.GetProperty("properties").EnumerateArray(),
             property => property.GetProperty("name").GetString() == "Outcome");
+        Assert.Equal("outcome", outcome.GetProperty("column").GetString());
         Assert.True(outcome.GetProperty("required").GetBoolean());
         Assert.Contains(outcome.GetProperty("enumValues").EnumerateArray(), value => value.GetString() == "Checked");
         Assert.Equal("Encounter", Assert.Single(schema.GetProperty("foreignKeys").EnumerateArray())
@@ -114,7 +115,7 @@ public sealed class ProgramConsoleTests
             Console.SetIn(new StringReader(input));
             Console.SetOut(new StringWriter());
             Console.SetError(new StringWriter());
-            var result = await Program.Main(new[] { "run", "--scenario", "realistic-population", "--mode", "reset-scenario", "Host=localhost;Database=ems-dev;Username=test;Password=test" });
+            var result = await Program.Main(new[] { "run", "--scenario", "basic", "--mode", "reset-scenario", "Host=localhost;Database=ems-dev;Username=test;Password=test" });
             Assert.Equal(2, result);
         }
         finally
@@ -126,16 +127,75 @@ public sealed class ProgramConsoleTests
     }
 
     [Fact]
-    public async Task UnsupportedModeIsRejectedBeforeConnectionOrResetPrompt()
+    public async Task ListShowsEveryBuiltInScenarioWithItsDescription()
     {
-        var (exitCode, output, error) = await RunAsync(
-            "run", "--scenario", "basic", "--mode", "reset-scenario", "--yes",
-            "Host=unreachable.invalid;Database=ems-dev;Username=test;Password=test");
+        var (exitCode, output, _) = await RunAsync("list", "--json");
+
+        Assert.Equal(0, exitCode);
+        using var json = JsonDocument.Parse(output);
+        var scenarios = json.RootElement.GetProperty("scenarios").EnumerateArray()
+            .ToDictionary(row => row.GetProperty("name").GetString()!, row => row);
+        Assert.Equal(["basic", "billing-workflow", "dev-default", "mileage-reconciliation"], scenarios.Keys.Order());
+        Assert.All(scenarios.Values, row => Assert.False(string.IsNullOrWhiteSpace(row.GetProperty("description").GetString())));
+        Assert.Equal("billwf", scenarios["billing-workflow"].GetProperty("key").GetString());
+    }
+
+    [Theory]
+    [InlineData("dev-default", "dev")]
+    [InlineData("billwf", "billwf")]
+    [InlineData("mileage-reconciliation", "mile")]
+    public async Task ValidateResolvesScenarioByFileNameOrKey(string name, string key)
+    {
+        var (exitCode, output, _) = await RunAsync("validate", "--scenario", name, "--json");
+
+        Assert.Equal(0, exitCode);
+        using var json = JsonDocument.Parse(output);
+        Assert.Equal("scenario", json.RootElement.GetProperty("kind").GetString());
+        Assert.Equal(key, json.RootElement.GetProperty("key").GetString());
+    }
+
+    [Fact]
+    public async Task UnknownScenarioListsTheAvailableOnes()
+    {
+        var (exitCode, output, _) = await RunAsync("run", "--scenario", "realistic-population", "--json");
 
         Assert.Equal(1, exitCode);
-        Assert.Empty(output);
-        Assert.Contains("does not support mode", error, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("Connecting", output, StringComparison.OrdinalIgnoreCase);
+        using var json = JsonDocument.Parse(output);
+        var error = json.RootElement.GetProperty("error");
+        Assert.Equal("unknown_scenario", error.GetProperty("code").GetString());
+        Assert.Contains("dev-default", error.GetProperty("hint").GetString());
+    }
+
+    [Fact]
+    public async Task SchemaIndexListsEveryEntityOffline()
+    {
+        var (exitCode, output, _) = await RunAsync("schema-index", "--json");
+
+        Assert.Equal(0, exitCode);
+        using var json = JsonDocument.Parse(output);
+        Assert.Contains(json.RootElement.EnumerateArray(), row => row.GetProperty("entity").GetString() == "Encounter");
+    }
+
+    [Fact]
+    public async Task RunRejectsANonLocalTargetBeforeConnecting()
+    {
+        var (exitCode, output, _) = await RunAsync("run", "--scenario", "basic", "--json",
+            "--connection-string", "Host=db.example.com;Database=ems-dev;Username=test;Password=secret-value");
+
+        Assert.Equal(1, exitCode);
+        Assert.DoesNotContain("secret-value", output);
+        using var json = JsonDocument.Parse(output);
+        Assert.False(json.RootElement.GetProperty("succeeded").GetBoolean());
+        Assert.Contains("rejected the target host", json.RootElement.GetProperty("error").GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task CleanIsRestrictedToTheLocalDockerDatabase()
+    {
+        var (exitCode, _, error) = await RunAsync("clean", "--yes", "Host=localhost;Port=5432;Database=ems-dev");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("port 5433", error);
     }
 
     [Fact]

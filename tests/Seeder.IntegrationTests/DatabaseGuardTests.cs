@@ -1,7 +1,6 @@
-using EMSmart.Seeder.Services;
-
 namespace EMSmart.Seeder.IntegrationTests;
 
+[Collection("Console global")]
 public class DatabaseGuardTests
 {
     [Theory]
@@ -52,11 +51,12 @@ public class DatabaseGuardTests
         Assert.DoesNotContain("secret", display);
     }
 
-    [Fact]
-    public void CheckLocalDockerOperation_AllowsLoopbackPort5433()
+    [Theory]
+    [InlineData("Host=127.0.0.1;Port=5433;Database=emsmart-local;Username=postgres;Password=root123")]
+    [InlineData("Host=LOCALHOST;Port=5433;Database=emsmart-local;Username=postgres;Password=root123")]
+    public void CheckLocalDockerOperation_AllowsLoopbackPort5433(string connectionString)
     {
-        var target = DatabaseGuard.CheckLocalDockerOperation(
-            "Host=127.0.0.1;Port=5433;Database=emsmart-local;Username=postgres;Password=root123");
+        var target = DatabaseGuard.CheckLocalDockerOperation(connectionString);
 
         Assert.Equal(5433, target.Port);
     }
@@ -67,5 +67,33 @@ public class DatabaseGuardTests
     public void CheckLocalDockerOperation_RejectsOtherTargets(string connectionString)
     {
         Assert.Throws<InvalidOperationException>(() => DatabaseGuard.CheckLocalDockerOperation(connectionString));
+    }
+
+    [Fact]
+    public void ConfirmReset_ReturnsTrueWhenYesFlagIsSet()
+    {
+        Assert.True(DatabaseGuard.ConfirmReset("Host=localhost;Database=ems-dev", "dev-default", yesFlag: true));
+    }
+
+    [Theory]
+    [InlineData("yes", true)]
+    [InlineData("y", true)]
+    [InlineData("no", false)]
+    [InlineData("", false)]
+    public void ConfirmReset_UsesConsoleInputWhenYesFlagIsNotSet(string input, bool expected)
+    {
+        var originalIn = Console.In;
+        var originalOut = Console.Out;
+        try
+        {
+            Console.SetIn(new StringReader(input));
+            Console.SetOut(new StringWriter());
+            Assert.Equal(expected, DatabaseGuard.ConfirmReset("Host=localhost;Database=ems-dev", "dev-default", yesFlag: false));
+        }
+        finally
+        {
+            Console.SetIn(originalIn);
+            Console.SetOut(originalOut);
+        }
     }
 }

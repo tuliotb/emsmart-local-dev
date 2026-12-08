@@ -1,277 +1,141 @@
-using System.Diagnostics;
 using System.Text.Json;
 using EMSmart.Seeder.Cli;
 using EMSmart.Seeder.Infrastructure;
 using EMSmart.Seeder.Model;
-using EMSmart.Seeder.Models;
-using EMSmart.Seeder.Recipes;
 using EMSmart.Seeder.Reporting;
-using EMSmart.Seeder.Scenarios;
-using EMSmart.Seeder.Services;
 using EMSmart.Seeder.Specs;
-using EMSmartApi.Infrastructure.Persistence.SeedDataV2.Abstractions;
-using EMSmartApi.Infrastructure.Persistence.SeedDataV2.Core;
-using EMSmartApi.Infrastructure.Persistence.SeedDataV2.Registry;
-using EMSmartApi.Infrastructure.Persistence.SeedDataV2.Safety;
+using EMSmartApi.Domain.Entities;
+using EMSmartApi.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Npgsql;
 
 namespace EMSmart.Seeder;
 
-/// <summary>
-/// Entry point for the EMSmart Local Seeder console application.
-/// Supports list, describe, and run commands over the shared scenario API.
-/// </summary>
+/// <summary>Entry point for the EMSmart local Seeder. <c>e2 seed*</c> and <c>e2 clean</c> call these commands.</summary>
 public static class Program
 {
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web);
 
     public static async Task<int> Main(string[] args)
     {
+        // In --json mode stdout carries exactly one JSON document; progress goes to stderr.
         var output = Console.Out;
-        var jsonRequested = args.Contains("--json", StringComparer.Ordinal);
-        if (jsonRequested)
+        var json = args.Contains("--json", StringComparer.Ordinal);
+        if (json)
         {
             Console.SetOut(Console.Error);
         }
 
         using var cts = new CancellationTokenSource();
-        ConsoleCancelEventHandler cancelHandler = (_, eventArgs) =>
+        ConsoleCancelEventHandler cancel = (_, eventArgs) =>
         {
             Console.WriteLine("Shutting down...");
             cts.Cancel();
             eventArgs.Cancel = true;
         };
-        Console.CancelKeyPress += cancelHandler;
-
+        Console.CancelKeyPress += cancel;
         try
         {
-            var parseResult = CliParser.Parse(args);
-            if (parseResult.Outcome == CliParseOutcome.Help)
+            var parsed = CliParser.Parse(args);
+            if (parsed.Outcome == CliParseOutcome.Help)
             {
                 CliParser.PrintUsage();
                 return 0;
             }
-            if (parseResult.Outcome == CliParseOutcome.Error)
+            if (parsed.Outcome == CliParseOutcome.Error)
             {
-                return Fail(new SeedError("invalid_command", "parse_cli", null, null, parseResult.ErrorMessage!,
-                    "Use '--help' to see available commands and options."), jsonRequested, output);
+                return Fail(new SeedError("invalid_command", "parse_cli", null, null, parsed.ErrorMessage!,
+                    "Use '--help' to see available commands and options."), json, output);
             }
 
-            var command = parseResult.Command!;
-            var catalog = new ScenarioCatalog();
-
+            var command = parsed.Command!;
             switch (command.Verb)
             {
                 case "list":
-                    if (command.Json)
-                    {
-                        WriteJson(output, new { scenarios = catalog.List() });
-                        return 0;
-                    }
-                    return await HandleList(catalog);
-
+                    return List(command, output);
                 case "schema":
                     var schema = command.Entity is { } entity ? EntitySchema.Describe(entity) : SpecValidator.Schema();
-                    output.WriteLine(JsonSerializer.Serialize(schema,
-                        new JsonSerializerOptions(JsonOptions) { WriteIndented = !command.Json }));
+                    output.WriteLine(JsonSerializer.Serialize(schema, new JsonSerializerOptions(_jsonOptions) { WriteIndented = !command.Json }));
                     return 0;
-
                 case "schema-index":
                     WriteJson(output, EntitySchema.BuildIndex());
                     return 0;
-
                 case "validate":
-                    return HandleValidate(command, catalog, output);
-
-                case "describe":
-                    return await HandleDescribe(catalog, command.ScenarioName!);
-
+                    var (spec, kind) = LoadSpec(command);
+                    if (command.Json)
+                    {
+                        WriteJson(output, new { valid = true, kind, spec.Key });
+                    }
+                    else
+                    {
+                        output.WriteLine($"Valid {kind} '{spec.Key}'.");
+                    }
+                    return 0;
                 case "run":
-                    return await HandleRun(command, catalog, output, cts.Token);
-
+                    return await RunAsync(command, output, cts.Token);
                 case "clean":
-                case "rebuild":
-                    return await HandleDatabaseOperation(command, cts.Token);
-
+                    return await CleanAsync(command, cts.Token);
                 default:
-                    Console.Error.WriteLine($"Unknown command: {command.Verb}");
-                    return 1;
+                    return Fail(new SeedError("invalid_command", "parse_cli", null, null, $"Unknown command: {command.Verb}", null), json, output);
             }
         }
         catch (Exception ex)
         {
-            return Fail(SeedError.FromException(ex, "command"), jsonRequested, output);
+            return Fail(SeedError.FromException(ex, "command"), json, output);
         }
         finally
         {
-            Console.CancelKeyPress -= cancelHandler;
-            if (jsonRequested)
+            Console.CancelKeyPress -= cancel;
+            if (json)
             {
                 Console.SetOut(output);
             }
         }
     }
 
-    private static async Task<int> HandleDatabaseOperation(CliCommand command, CancellationToken cancellationToken)
+    private static int List(CliCommand command, TextWriter output)
     {
+        var scenarios = BuiltInScenarios.List().Select(entry => new
+        {
+            name = entry.Name,
+            key = entry.Key,
+            description = entry.Description,
+            supportedModes = Enum.GetNames<SeedRunMode>()
+        }).ToArray();
+        if (command.Json)
+        {
+            WriteJson(output, new { scenarios });
+            return 0;
+        }
+
+        output.WriteLine("Built-in scenarios:");
+        foreach (var scenario in scenarios)
+        {
+            output.WriteLine($"  {scenario.name,-24} {scenario.description}");
+        }
+        output.WriteLine();
+        output.WriteLine("Run one with 'run --scenario <name>'. Write your own with 'run --spec-file <path>' (see 'schema').");
+        return 0;
+    }
+
+    private static async Task<int> RunAsync(CliCommand command, TextWriter output, CancellationToken ct)
+    {
+        var (spec, _) = LoadSpec(command);
+        var scenarioName = command.Scenario ?? $"spec-{spec.Key}";
+
         ConnectionStringWarning.PrintIfSupplied(command.ConnectionString);
-        var connectionString = ResolveConnectionString(command.ConnectionString);
-        if (string.IsNullOrWhiteSpace(connectionString))
-        {
-            Console.Error.WriteLine("No connection string provided. Set EMSEEDER_CONNECTION or use --connection-string.");
-            return 1;
-        }
-
-        try
-        {
-            DatabaseGuard.CheckLocalDockerOperation(connectionString);
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"Error: {ex.Message}");
-            return 1;
-        }
-
-        if (!DatabaseGuard.ConfirmDatabaseOperation(command.Verb, connectionString, command.YesFlag))
-        {
-            Console.WriteLine("Cancelled.");
-            return 2;
-        }
-
-        if (command.Verb == "clean")
-        {
-            await SeedDatabaseOperations.CleanAsync(connectionString, cancellationToken);
-        }
-        else
-        {
-            await SeedDatabaseOperations.RebuildAsync(connectionString, cancellationToken);
-        }
-        return 0;
-    }
-
-    private static Task<int> HandleList(ScenarioCatalog catalog)
-    {
-        var scenarios = catalog.List();
-        Console.WriteLine("Available scenarios:");
-        Console.WriteLine(new string('-', 60));
-        Console.WriteLine($"{"Name",-35} Description");
-        Console.WriteLine(new string('-', 60));
-
-        foreach (var s in scenarios)
-        {
-            Console.WriteLine($"{s.Name,-35} {s.Description}");
-        }
-
-        Console.WriteLine();
-        Console.WriteLine("Use 'describe <scenario>' for details and parameters.");
-        Console.WriteLine("Use 'run --scenario <name>' to execute a scenario.");
-        return Task.FromResult(0);
-    }
-
-    private static Task<int> HandleDescribe(ScenarioCatalog catalog, string name)
-    {
-        var descriptor = catalog.Describe(name);
-        if (descriptor == null)
-        {
-            Console.Error.WriteLine($"Unknown scenario: '{name}'.");
-            Console.Error.WriteLine("Use 'list' to see available scenarios.");
-            return Task.FromResult(1);
-        }
-
-        Console.WriteLine($"Scenario: {descriptor.Name}");
-        Console.WriteLine($"Description: {descriptor.Description}");
-        Console.WriteLine($"Supported modes: {string.Join(", ", descriptor.SupportedModes)}");
-        Console.WriteLine();
-
-        if (descriptor.Parameters.Count > 0)
-        {
-            Console.WriteLine("Parameters:");
-            Console.WriteLine(new string('-', 80));
-            Console.WriteLine($"{"Name",-25} {"Type",-15} {"Required",-10} {"Default",-20} Description");
-            Console.WriteLine(new string('-', 80));
-
-            foreach (var p in descriptor.Parameters)
-            {
-                var required = p.Required ? "Yes" : "No";
-                var defaultVal = p.DefaultValue?.ToString() ?? "(none)";
-                Console.WriteLine($"{p.Name,-25} {p.Type,-15} {required,-10} {defaultVal,-20} {p.Description}");
-            }
-        }
-        else
-        {
-            Console.WriteLine("This scenario has no configurable parameters.");
-        }
-
-        return Task.FromResult(0);
-    }
-
-    private static int HandleValidate(CliCommand command, ScenarioCatalog catalog, TextWriter output)
-    {
-        if (command.RecipePath is { } path)
-        {
-            var recipe = LoadRecipe(path);
-            var request = new SeedRunRequest(string.Empty, path, "EMS|MC", 12345, SeedRunMode.Upsert,
-                new Dictionary<string, object?>(), string.Empty);
-            var valid = ValidateRunRequest(catalog, RecipeMerger.Merge(recipe, request));
-            if (command.Json)
-            {
-                WriteJson(output, new { valid = true, kind = "recipe", scenario = valid.Scenario });
-            }
-            else
-            {
-                output.WriteLine($"Valid recipe for scenario '{valid.Scenario}'.");
-            }
-        }
-        else
-        {
-            var spec = LoadSpec(command);
-            if (command.Json)
-            {
-                WriteJson(output, new { valid = true, kind = "spec", spec.Key });
-            }
-            else
-            {
-                output.WriteLine($"Valid spec '{spec.Key}'.");
-            }
-        }
-        return 0;
-    }
-
-    private static async Task<int> HandleRun(CliCommand command, ScenarioCatalog catalog, TextWriter output, CancellationToken ct)
-    {
-        var request = command.RunRequest!;
-        SeedRecipe? recipe = null;
-        SeedSpec? spec = null;
-        if (command.RecipePath is { } path)
-        {
-            recipe = LoadRecipe(path);
-            request = RecipeMerger.Merge(recipe, request);
-        }
-        if (command.SpecJson is not null || command.SpecPath is not null)
-        {
-            spec = LoadSpec(command);
-            request = request with { Scenario = $"spec-{spec.Key}" };
-        }
-        else
-        {
-            request = ValidateRunRequest(catalog, request);
-        }
-
-        ConnectionStringWarning.PrintIfSupplied(request.ConnectionString);
-        var connectionString = ResolveConnectionString(request.ConnectionString);
-        if (string.IsNullOrWhiteSpace(connectionString))
-        {
-            throw new SeedValidationException("connect", null, null, "No connection string provided.",
+        var connectionString = ResolveConnectionString(command.ConnectionString)
+            ?? throw new SeedValidationException("connect", null, null, "No connection string provided.",
                 "Set EMSEEDER_CONNECTION or use --connection-string.", "connection_required");
+        var target = DatabaseGuard.FormatForDisplay(DatabaseGuard.Parse(connectionString));
+        if (!command.Json)
+        {
+            Console.WriteLine($"Target database: {target}");
         }
 
-        DatabaseGuard.Check(connectionString);
-        var target = DatabaseGuard.FormatForDisplay(connectionString);
-        Console.WriteLine($"Target database: {target}");
-
-        var reset = request.Mode == SeedRunMode.ResetScenario;
-        if (reset && !DatabaseGuard.ConfirmReset(connectionString, request.Scenario, command.YesFlag))
+        var reset = command.Mode == SeedRunMode.ResetScenario;
+        if (reset && !DatabaseGuard.ConfirmReset(connectionString, scenarioName, command.Yes))
         {
             if (command.Json)
             {
@@ -288,88 +152,100 @@ public static class Program
             return 2;
         }
 
-        Console.WriteLine($"Scenario: {request.Scenario}");
-        Console.WriteLine($"Mode:     {request.Mode}");
-        Console.WriteLine($"Seed:     {request.FakerSeed}");
-        Console.WriteLine($"Tenant:   {request.Tenant}");
-
-        var timer = Stopwatch.StartNew();
-        Console.WriteLine("Connecting to database...");
+        if (!command.Json)
+        {
+            Console.WriteLine($"Scenario: {scenarioName}  Mode: {command.Mode}  Seed: {command.Seed}");
+        }
         var (provider, db) = DbContextFactory.Create(connectionString);
         await using var services = provider;
-        var connection = (Npgsql.NpgsqlConnection)db.Database.GetDbConnection();
+        var connection = (NpgsqlConnection)db.Database.GetDbConnection();
         await connection.OpenAsync(ct);
-        await SeedTargetDatabaseGuard.ValidateConnectedAsync(connection, ct);
+        await DatabaseGuard.ValidateConnectedAsync(connection, ct);
         await SeedMigrations.EnsureAsync(db, ct, apply: !command.DryRun);
         connection.ReloadTypes();
-        Console.WriteLine($"Database ready in {timer.Elapsed.TotalSeconds:F3}s.");
 
-        var builder = new BuilderContext(db, request.FakerSeed, ct);
-        var context = new SeedRunContext(builder, request.FakerSeed, request.Tenant, request.Mode,
-            Guid.NewGuid().ToString("N"), request.Parameters, allowDestructiveOperations: reset);
-        var registry = new SeedScenarioRegistry(builder);
-        var scenario = spec is null ? null : new SpecScenario(builder, spec);
-        var runner = new SeedScenarioRunner(registry, scenario is null ? null : _ => scenario);
-
-        var report = await runner.RunAsync(request.Scenario, context, ct, dryRun: command.DryRun);
-        report = report with { TargetDatabase = target, RecipeName = recipe?.Name };
+        // The guard and marker checks above cover this connection, so the runner does not repeat them.
+        var report = await new SpecRunner(new SeedContext(db, command.Seed, ct), spec) { TargetValidated = true }
+            .RunAsync(command.Mode, command.DryRun, allowReset: reset, scenarioName);
+        report = report with { TargetDatabase = target };
         if (command.Json)
         {
             WriteJson(output, report);
         }
         else
         {
-            var reportPath = await ReportWriter.WriteJsonReportAsync(report);
-            ReportWriter.PrintConsoleSummary(report, reportPath);
+            ReportWriter.PrintConsoleSummary(report, await ReportWriter.WriteJsonReportAsync(report));
         }
         return report.Succeeded ? 0 : 1;
     }
 
-    private static SeedRunRequest ValidateRunRequest(ScenarioCatalog catalog, SeedRunRequest request)
+    private static async Task<int> CleanAsync(CliCommand command, CancellationToken ct)
     {
-        var descriptor = catalog.Describe(request.Scenario)
-            ?? throw new SeedValidationException("validate_scenario", request.Scenario, null,
-                $"Unknown scenario: '{request.Scenario}'.", "Use 'list' to see available scenarios.");
-        if (!SeedScenarioParameterValidator.TryValidate(descriptor, request.Parameters, out var parameters, out var error))
+        ConnectionStringWarning.PrintIfSupplied(command.ConnectionString);
+        var connectionString = ResolveConnectionString(command.ConnectionString);
+        if (string.IsNullOrWhiteSpace(connectionString))
         {
-            throw new SeedValidationException("validate_scenario", request.Scenario, "parameters", error!);
+            Console.Error.WriteLine("No connection string provided. Set EMSEEDER_CONNECTION or use --connection-string.");
+            return 1;
         }
-        if (!descriptor.SupportedModes.Contains(request.Mode.ToString(), StringComparer.OrdinalIgnoreCase))
-        {
-            throw new SeedValidationException("validate_scenario", request.Scenario, "mode",
-                $"Scenario '{request.Scenario}' does not support mode '{request.Mode}'.",
-                $"Supported modes: {string.Join(", ", descriptor.SupportedModes)}.");
-        }
-        return request with { Parameters = parameters };
-    }
-
-    private static SeedRecipe LoadRecipe(string path)
-    {
         try
         {
-            return RecipeLoader.Load(path);
+            DatabaseGuard.CheckLocalDockerOperation(connectionString);
         }
-        catch (Exception ex) when (ex is JsonException or IOException or InvalidOperationException)
+        catch (InvalidOperationException ex)
         {
-            throw new SeedValidationException("validate_recipe", null, (ex as JsonException)?.Path, ex.Message,
-                code: "invalid_recipe");
+            Console.Error.WriteLine($"Error: {ex.Message}");
+            return 1;
         }
+        if (!DatabaseGuard.ConfirmDatabaseOperation("clean", connectionString, command.Yes))
+        {
+            Console.WriteLine("Cancelled.");
+            return 2;
+        }
+
+        var (provider, db) = DbContextFactory.Create(connectionString);
+        await using var services = provider;
+        var connection = (NpgsqlConnection)db.Database.GetDbConnection();
+        await connection.OpenAsync(ct);
+        await DatabaseGuard.ValidateConnectedAsync(connection, ct);
+        var (encounters, patients) = await DeleteBusinessDataAsync(db, ct);
+        Console.WriteLine($"Deleted {encounters} encounter(s), {patients} patient(s), and dependent business data. Reference data was kept.");
+        return 0;
     }
 
-    private static SeedSpec LoadSpec(CliCommand command)
+    /// <summary>
+    /// Truncates encounters, patients and everything that depends on them. Credit groups are principals of
+    /// credit attributes rather than encounter children, so they are truncated explicitly instead of left orphaned.
+    /// </summary>
+    internal static async Task<(int Encounters, int Patients)> DeleteBusinessDataAsync(ApplicationDbContext db, CancellationToken ct)
     {
-        // EF metadata needs a provider and options, but never opens a connection.
-        var (provider, db) = DbContextFactory.Create("Host=localhost;Database=unused;Username=unused");
-        using var services = provider;
+        var encounters = await db.Encounters.CountAsync(ct);
+        var patients = await db.Patients.CountAsync(ct);
+        var tables = string.Join(", ", new[] { typeof(Encounter), typeof(Patient), typeof(EncounterTransactionCreditGroup) }
+            .Select(type => db.Model.FindEntityType(type)!)
+            .Select(entity => entity.GetSchema() is { } schema ? $"\"{schema}\".\"{entity.GetTableName()}\"" : $"\"{entity.GetTableName()}\""));
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await db.Database.ExecuteSqlRawAsync($"TRUNCATE TABLE {tables} RESTART IDENTITY CASCADE", ct);
+        await transaction.CommitAsync(ct);
+        return (encounters, patients);
+    }
+
+    /// <summary>Reads --spec, --spec-file or --scenario and validates it against the EF model without connecting.</summary>
+    internal static (SeedSpec Spec, string Kind) LoadSpec(CliCommand command)
+    {
+        string json;
         try
         {
-            var json = command.SpecJson ?? File.ReadAllText(command.SpecPath!);
-            return SpecValidator.Parse(json, new ModelGraphEngine(new BuilderContext(db)));
+            json = command.SpecJson ?? File.ReadAllText(command.SpecPath ?? BuiltInScenarios.Resolve(command.Scenario!).Path);
         }
         catch (IOException ex)
         {
             throw SpecValidator.Error("spec-file", ex.Message);
         }
+
+        var (provider, db) = DbContextFactory.Create("Host=localhost;Database=unused;Username=unused");
+        using var services = provider;
+        return (SpecValidator.Parse(json, new ModelGraphEngine(new SeedContext(db))), command.Scenario is null ? "spec" : "scenario");
     }
 
     private static int Fail(SeedError error, bool json, TextWriter output)
@@ -389,44 +265,24 @@ public static class Program
         return 1;
     }
 
-    private static void WriteJson(TextWriter output, object result) =>
-        output.WriteLine(JsonSerializer.Serialize(result, JsonOptions));
+    private static void WriteJson(TextWriter output, object result) => output.WriteLine(JsonSerializer.Serialize(result, _jsonOptions));
 
+    /// <summary>Priority: --connection-string, then EMSEEDER_CONNECTION, then appsettings.Development.json over appsettings.json.</summary>
     private static string? ResolveConnectionString(string? fromCli)
     {
-        // Priority: CLI arg > env var > appsettings
         if (!string.IsNullOrWhiteSpace(fromCli))
         {
             return fromCli;
         }
-
-        var envConn = Environment.GetEnvironmentVariable("EMSEEDER_CONNECTION");
-        if (!string.IsNullOrWhiteSpace(envConn))
+        if (Environment.GetEnvironmentVariable("EMSEEDER_CONNECTION") is { Length: > 0 } fromEnvironment)
         {
-            return envConn;
+            return fromEnvironment;
         }
-
-        // Try loading from appsettings.Development.json
-        try
-        {
-            var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
-                .SetBasePath(AppContext.BaseDirectory)
-                .AddJsonFile("appsettings.Development.json", optional: true)
-                .AddJsonFile("appsettings.json", optional: true)
-                .Build();
-
-            var connStr = config.GetConnectionString("DefaultConnection");
-            if (!string.IsNullOrWhiteSpace(connStr))
-            {
-                return connStr;
-            }
-        }
-        catch
-        {
-            // Ignore config loading errors
-        }
-
-        return null;
+        var config = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory)
+            .AddJsonFile("appsettings.json", optional: true)
+            .AddJsonFile("appsettings.Development.json", optional: true)
+            .Build();
+        return config.GetConnectionString("DefaultConnection") is { Length: > 0 } fromSettings ? fromSettings : null;
     }
 }
 

@@ -1,0 +1,56 @@
+{
+  "key": "mile",
+  "description": "E2's two fractional mileage paths: a pending 12.7-mile charge on a payor that rejects fractional miles (rounded on save), and a posted 12.7-mile charge on a payor that accepts them (for an Accepting -> Rejecting payor change), plus a whole-mile control.",
+  "provider": { "name": "Mileage Reconciliation EMS", "state": "NC" },
+  "encounters": [
+    {
+      "key": "pend-whl",
+      "status": "New",
+      "levelOfService": "BLS",
+      "dateOfService": "2026-01-06",
+      "mileage": 12.7,
+      "chiefComplaint": "Weakness, unable to stand",
+      "patient": { "firstName": "Margaret", "lastName": "Owens", "age": 77, "gender": "Female", "state": "NC" },
+      "payor": { "name": "WHOLE MILES PLAN", "alias": "Commercial", "properties": { "isFractionalMileageAccepted": false } },
+      "diagnoses": ["R55"],
+      "charges": [
+        { "key": "base", "hcpcs": "A0429", "unitPrice": 450.00, "status": "Pending" },
+        { "key": "miles", "hcpcs": "A0425", "quantity": 12.7, "unitPrice": 12.50, "status": "Pending" }
+      ]
+    },
+    {
+      "key": "post-frac",
+      "status": "Approved",
+      "levelOfService": "BLS",
+      "dateOfService": "2026-01-07",
+      "mileage": 12.7,
+      "chiefComplaint": "Fall at home, hip pain",
+      "patient": { "firstName": "Harold", "lastName": "Jennings", "age": 81, "gender": "Male", "state": "NC" },
+      "payors": [
+        { "name": "FRAC MILES PLAN", "alias": "Commercial", "properties": { "isFractionalMileageAccepted": true } },
+        { "name": "WHOLE MILES PLAN", "alias": "Commercial" }
+      ],
+      "diagnoses": ["S72.001A"],
+      "charges": [
+        { "key": "base", "hcpcs": "A0429", "unitPrice": 450.00, "status": "Posted" },
+        { "key": "miles", "hcpcs": "A0425", "quantity": 12.7, "unitPrice": 12.50, "status": "Posted" }
+      ]
+    },
+    {
+      "key": "post-whl",
+      "status": "Approved",
+      "levelOfService": "BLS",
+      "responseType": "Non-Emergency",
+      "dateOfService": "2026-01-08",
+      "mileage": 8,
+      "chiefComplaint": "Scheduled transfer to dialysis",
+      "patient": { "firstName": "Margaret", "lastName": "Owens", "age": 77, "gender": "Female", "state": "NC" },
+      "payor": { "name": "WHOLE MILES PLAN", "alias": "Commercial" },
+      "diagnoses": ["R55"],
+      "charges": [
+        { "key": "base", "hcpcs": "A0428", "unitPrice": 350.00, "status": "Posted" },
+        { "key": "miles", "hcpcs": "A0425", "quantity": 8, "unitPrice": 12.50, "status": "Posted" }
+      ]
+    }
+  ]
+}

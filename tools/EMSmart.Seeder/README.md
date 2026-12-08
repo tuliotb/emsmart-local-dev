@@ -1,599 +1,142 @@
 # EMSmart Local Seeder
 
-The EMSmart Local Seeder gives engineers a repeatable way to create useful development data without starting WebApi or manually assembling related database rows.
+The Seeder creates development data in a local E2 database from a JSON spec. It reads E2's EF model, so it fills required columns and parent rows itself. A spec only names the rows and values the fixture cares about.
 
-The normal workflow is intentionally simple:
+Each run:
 
-> **Create a new local PostgreSQL database, mark it as safe for seeding, point the tool at it, choose a scenario, and run it.**
-
-The Seeder applies pending EF Core migrations, builds the complete entity graph required by the selected scenario, commits it atomically, and writes a run report.
+1. Checks that the target is a local scratch database with the `local-v1` marker.
+2. Applies pending EF migrations (skipped in a dry run).
+3. Ensures the baseline lookups: response types, levels of service, the Standard track and its steps, payor types, payors, HCPCS codes, diagnoses and similar tables.
+4. Seeds the spec's providers, payors, patients, encounters and extra entities.
+5. Commits once, or rolls back on a dry run or any error, then writes a report.
 
 ## Quick start
 
-Set `backend` in the tooling root's `dev.local.json` or pass `--backend <path>` to each command. Use your own scratch database name ending in `-local`, `-dev`, `-test`, or `-tests` (never containing `prod`, `stage`, or `preprod`).
+Set `backend` in the tooling root's `dev.local.json` or pass `--backend <path>`. Use a database name ending in `-local`, `-dev`, `-test` or `-tests` that never contains `prod`, `stage` or `preprod`.
 
 ```sh
-docker compose -f development/local-development/docker-compose.yml up -d
 ./development/e2 db-init --db my-fixtures-local
 ./development/e2 seed-list
-./development/e2 seed-schema --json
+./development/e2 seed --db my-fixtures-local --scenario dev-default --json
+./development/e2 seed-schema --entity Encounter --json
 ./development/e2 seed-validate --spec-file fixture.json --json
-./development/e2 seed --db my-fixtures-local --spec-file fixture.json --json
+./development/e2 seed --db my-fixtures-local --spec-file fixture.json --dry-run --json
 ```
 
-Use `.\development\e2.cmd` in PowerShell or CMD. Add `--dry-run` to the seed command to check a fixture before persisting it.
+Use `.\development\e2.cmd` in PowerShell or CMD. `e2 db-init` creates the database and sets the marker.
 
-## Declarative fixtures
+## Built-in scenarios
+
+Checked-in specs live in `scenarios/*.json`. A Seeder built from this repository reads that folder directly, so a new or edited scenario shows up in `seed-list`, `seed-validate` and `seed` without a rebuild. A Seeder copied elsewhere reads the `scenarios` folder next to its build. Pass a file name or a spec key to `--scenario`.
+
+| Scenario | Key | Contents |
+| --- | --- | --- |
+| `basic` | `basic` | One provider and the Medicare payor; no encounters. |
+| `dev-default` | `dev` | Two providers and 10 encounters across New, Pending, Approved, On_Hold and Closed, with charges, payments, denials and notes. |
+| `billing-workflow` | `billwf` | Two-payor, pending, partially paid, denied and self-pay encounters. |
+| `mileage-reconciliation` | `mile` | A pending 12.7-mile charge on `WHOLE MILES PLAN` (rejects fractional miles, so E2 rounds it on save) and a posted 12.7-mile charge on `FRAC MILES PLAN` (accepts them, for testing a payor change to `WHOLE MILES PLAN`). |
+
+To add one, write `scenarios/<name>.json` with a `key` and a `description`. Keep each `key` plus encounter key at most 13 characters so `--mode append` fits. `BuiltInScenariosTests` validates, seeds, reseeds and appends every file, so a new scenario is tested automatically.
+
+## Spec format
 
 ```json
 {
   "key": "als-note",
+  "description": "Optional; shown by list.",
+  "provider": { "name": "Capital City EMS", "state": "NC", "properties": { "isAcceptingMileageOnlyCharges": true } },
+  "payor": { "name": "WHOLE MILES PLAN", "alias": "Commercial", "properties": { "isFractionalMileageAccepted": false } },
   "encounters": [
     {
+      "key": "a",
+      "status": "Approved",
       "levelOfService": "ALS",
-      "charges": [{ "hcpcs": "A0427", "quantity": 1 }],
-      "notes": [{ "body": "Synthetic fixture note" }]
+      "dateOfService": "2026-01-05",
+      "mileage": 12.7,
+      "chiefComplaint": "Chest pain",
+      "patient": { "firstName": "Ada", "lastName": "Lovelace", "age": 70, "gender": "Female" },
+      "payors": [{ "alias": "Medicare" }, { "name": "WHOLE MILES PLAN" }],
+      "diagnoses": ["R07.9"],
+      "notes": [{ "body": "Synthetic fixture note", "category": "Billing", "isPinned": true }],
+      "charges": [
+        { "key": "base", "hcpcs": "A0427", "unitPrice": 650.00 },
+        { "key": "miles", "hcpcs": "A0425", "quantity": 12.7, "unitPrice": 12.50 }
+      ],
+      "credits": [
+        { "amount": 400.00, "type": "Payment", "chargeKey": "base" },
+        { "amount": 50.00, "type": "Denial", "chargeKey": "base", "denialCodes": ["CO45"] }
+      ]
     }
   ]
 }
 ```
 
-Keep `key` at most 22 characters. When seeding encounters, the full seed identity `SEED-SPEC-<key>:<encounterKey>` must be at most 32 characters total (`key` + `encounterKey` <= 21 chars). `upsert` reuses existing encounters with the same seed identity. `--mode reset-scenario --yes` removes encounters belonging to the spec and seeds replacements. Shared lookup data is reused. Use `entities` for extra EF model rows and `linkTo` (either a string key like `"provider"`, or a map like `{ "CreditTypeId": "ct1" }`) to attach them to encounters or earlier rows:
+- Spec JSON is `camelCase`. Run `seed-schema` (or the Seeder's `schema`) for every field, enum value and default.
+- `key` is at most 22 characters. Each encounter's identity `SEED-SPEC-<key>:<encounterKey>` is at most 32 characters, so `key` plus `encounterKey` is at most 21. `--mode append` adds an 8-character suffix, so a spec you append needs `key` plus `encounterKey` of at most 13.
+- `levelOfService` is BLS, ALS, ALS2 or SCT. `status` is an E2 `EncounterStatus`. Charge and credit `status` defaults to Pending on a New encounter and Posted otherwise, as in E2.
+- Every encounter gets an origin (the patient's residence), a destination hospital, transport reason A and assignment acceptance, and every patient gets a responsible party (themselves, or a parent for a minor). An Approved encounter also gets an approval time and, when the spec leaves them out, 5 loaded miles, diagnosis R69 and a base-rate charge for its level of service. Together these satisfy E2's Approved validator, so the encounter saves through `PUT /v1/encounters`.
+- `payor.alias` is a payor type: `SelfPay` (or `Self-Pay`), `Medicare`, `Medicaid` or `Commercial`. Without a `name`, it picks that type's baseline payor.
+- `provider.properties`, `payor.properties` and encounter `properties` set mapped EF columns. `provider.properties` and `payor.properties` apply on creation and when an existing row is reused; encounter `properties` apply when the encounter is created (use `--mode reset-scenario` to recreate encounters with changed fields).
+- `entities` adds rows of any EF entity. `linkTo` is either an earlier key (`"provider"`, an encounter key, `"<encounterKey>.provider|payor|patient"`, or an earlier entity key) or a map of foreign keys to keys:
 
 ```json
 {
   "key": "extra-rows",
   "entities": [
-    { "key": "cat1", "type": "DenialCategory", "values": { "Name": "Test Category", "IsEnabled": true } },
-    { "key": "dc1", "type": "DenialCode", "linkTo": { "DenialCategoryId": "cat1" }, "values": { "Code": "CO45", "Description": "Contractual", "IsEnabled": true } }
+    { "key": "urgent", "type": "LocationType", "values": { "Name": "Urgent Care", "DefaultModifier": "P", "IsEnabled": true } },
+    { "type": "Location", "linkTo": { "LocationTypeId": "urgent" }, "values": { "Name": "Seed Urgent Care", "PhysicalCity": "Raleigh", "IsEnabled": true } }
   ]
 }
 ```
 
-Supply a mapped unique key or a name for generic rows you expect to reuse. E2 has no note pin field. `isPinned` records a `seed-note-pin-<id>` encounter tag.
+E2 has no note pin field. `isPinned` records a `seed-note-pin-<id>` encounter tag.
 
-JSON reports contain `succeeded`, `persisted`, numeric IDs and URLs under `entities` (including `entities.createdIds` grouped by entity type), encounter upsert counts under `inserted` and `reused`, and EF insert counts by entity type under `created`. Dry-run IDs are provisional. Set `EMSEEDER_API_URL` or `EMSEEDER_UI_URL` when using custom local endpoints.
+## Modes
 
-For the direct `dotnet` commands below, set the `EmsmartBackendRoot` environment variable to the absolute backend path or pass `-p:EmsmartBackendRoot=/path/to/backend` to builds and tests. The `e2` commands already pass the selected backend path. With `-p:SkipMigrations=true`, the target must have EF migration history. A dry run uses the existing schema and rolls back the fixture transaction.
+- `upsert` (default) reuses encounters whose identity already exists and creates the rest.
+- `append` creates a new copy of every encounter, with a suffix on the identity. Generic `entities` that match an existing row (by a unique key, a unique index or a name) are reused as-is without overwriting their columns, so only rows linked to the new encounters are added.
+- `reset-scenario` deletes every encounter the spec owns, including appended copies and orphaned patients, then seeds again. It asks for confirmation unless you pass `--yes`.
 
-## Five-minute setup
+`--seed <number>` fixes the clock and generated values. Runs of the same spec take a Postgres advisory lock, so parallel runs do not duplicate rows. Shared lookups are always reused.
 
-### Prerequisites
+## Reports
 
-- .NET 8 SDK
-- Docker with Docker Compose
-- Submodules initialized in the E2 backend checkout:
+`--json` prints one report to stdout. Check `succeeded` and `persisted`. `entities` holds IDs and URLs, and `entities.createdIds` groups new IDs by entity type. `inserted` and `reused` count encounters, and `created` counts inserts by entity type. Dry-run IDs are provisional. Set `EMSEEDER_API_URL` or `EMSEEDER_UI_URL` for custom local endpoints. Without `--json`, the report is written under `artifacts/seeder-runs/`.
 
-```bash
-git submodule update --init --recursive
-```
+## Running the Seeder directly
 
-### 1. Create a clean local database
+`e2` passes the backend path for you. With `dotnet`, set `EmsmartBackendRoot` or pass `-p:EmsmartBackendRoot=/path/to/backend`:
 
-From the repository root, start the existing PostgreSQL container:
-
-```bash
-docker compose -f development/local-development/docker-compose.yml up -d db
-```
-
-Create a database dedicated to local development:
-
-```bash
-docker compose -f development/local-development/docker-compose.yml \
-  exec db psql -U postgres -d postgres \
-  -c 'CREATE DATABASE "my-fixtures-local";'
-```
-
-The Seeder requires an explicit database-scoped safety marker. Set it once after creating the database:
-
-```bash
-docker compose -f development/local-development/docker-compose.yml \
-  exec db psql -U postgres -d postgres \
-  -c "ALTER DATABASE \"my-fixtures-local\" SET emsmart.seeder_target = 'local-v1';"
-```
-
-If the database already exists, skip the `CREATE DATABASE` command and only verify that the marker is present.
-
-### 2. Point the Seeder at the database
-
-Set the connection string in your current shell:
-
-```bash
+```sh
 export EMSEEDER_CONNECTION='Host=localhost;Port=5433;Database=my-fixtures-local;Username=postgres;Password=root123'
+dotnet run --project tools/EMSmart.Seeder -p:EmsmartBackendRoot=/path/to/backend -- run --scenario dev-default
 ```
 
-`EMSEEDER_CONNECTION` is preferred because a command-line connection string can be exposed in shell history or process metadata.
-
-Connection strings resolve in this order:
-
-1. `--connection-string` or a positional CLI connection string
-2. `EMSEEDER_CONNECTION`
-3. `appsettings.Development.json`
-4. `appsettings.json`
-
-### 3. Choose and run a scenario
-
-Discover what is available:
-
-```bash
-dotnet run --project tools/EMSmart.Seeder -- list
-dotnet run --project tools/EMSmart.Seeder -- describe realistic-population
-```
-
-Run the scenario:
-
-```bash
-dotnet run --project tools/EMSmart.Seeder -- run \
-  --scenario realistic-population \
-  --mode upsert \
-  --seed 12345 \
-  --param:encounterCount=25
-```
-
-That is the complete setup loop. The Seeder displays the target database, applies pending migrations, executes the scenario, and prints the generated encounter keys and report path.
-
-<details>
-<summary><strong>Check your understanding: why does a new database need a marker?</strong></summary>
-
-A local-looking database name is not enough proof that a target is safe. The database-scoped `emsmart.seeder_target=local-v1` marker provides a second, connected check before any scenario transaction starts.
-</details>
-
-## Common engineer workflows
-
-### Start with a realistic local population
-
-```bash
-dotnet run --project tools/EMSmart.Seeder -- run \
-  --scenario realistic-population \
-  --mode upsert \
-  --seed 12345 \
-  --param:encounterCount=50 \
-  --param:useReferenceData=true
-```
-
-Use the same seed again to reproduce or reuse the same deterministic data.
-
-### Run a user-supplied recipe file
-
-You can save scenario parameters into your own JSON recipe file and override fields on the CLI:
-
-```bash
-dotnet run --project tools/EMSmart.Seeder -- run \
-  --recipe ./my-recipe.json \
-  --param:encounterCount=5
-```
-
-### Recreate only one scenario's data
-
-```bash
-dotnet run --project tools/EMSmart.Seeder -- run \
-  --scenario realistic-population \
-  --mode reset-scenario
-```
-
-`reset-scenario` asks for confirmation and deletes only data owned by that scenario. For a non-interactive local script, add `--yes`.
-
-To clear all local encounters, patients, and dependent business data while keeping migrations and reference data:
-
-```sh
-dotnet run --project tools/EMSmart.Seeder -- clean
-```
-
-To recreate the local Docker database, apply the E2 and Billing Rules migrations, and seed the default baseline:
-
-```sh
-dotnet run --project tools/EMSmart.Seeder -- rebuild
-```
-
-These commands require confirmation and only accept the marked local Docker Postgres instance on port 5433. Rebuild disconnects local database clients before replacing the database. Add `--yes` for non-interactive use.
-
-There is no whole-database wipe command.
-
-### Run the published tool outside the repository
-
-```bash
-dotnet publish tools/EMSmart.Seeder/EMSmart.Seeder.csproj \
-  -o artifacts/emsmart-seeder
-
-./artifacts/emsmart-seeder/EMSmart.Seeder list
-./artifacts/emsmart-seeder/EMSmart.Seeder run \
-  --scenario realistic-population \
-  --mode upsert \
-  --seed 12345
-```
-
-Curated reference data is included in the publish output. Raw `stage-current` exports are deliberately excluded. Reports remain relative to the directory from which the executable is launched.
-
-## Available scenarios
-
-Run `list` for the current catalog and `describe <name>` for the exact parameters and supported modes of a scenario. For custom entities or targeted PR tests, prefer declarative fixtures (`--spec` / `--spec-file`) over built-in scenarios.
-
-| Scenario | Best used for |
-| --- | --- |
-| `basic` | Shared reference data (payors, diagnoses, charges, tracks, steps, etc.; does not seed providers or patients). |
-| `realistic-population` | General local development with coherent providers, patients, coverages, charges, diagnoses, and workflow state. |
-
-## How it works
-
-```mermaid
-%%{init: {'theme':'dark', 'themeVariables': { 'fontSize':'18px', 'fontFamily':'arial'}}}%%
-flowchart LR
-    Engineer[Engineer] --> CLI[Seeder CLI]
-    CLI --> Catalog[Scenario Registry]
-    Catalog --> Runner[Scenario Runner]
-    Runner --> Guard[Local DB Guard]
-    Guard --> Migration[EF Core Migrations]
-    Migration --> Transaction[Scenario Transaction]
-    Transaction --> Scenario[Selected Scenario]
-    Scenario --> Builders[Entity Builders]
-    Builders --> Database[(Local PostgreSQL)]
-    Transaction --> Report[JSON Run Report]
-```
-
-### The CLI is the supported entry point
-
-`tools/EMSmart.Seeder/Program.cs` owns the developer-facing sequence:
-
-1. Parse `list`, `describe`, or `run`.
-2. Load and merge a recipe when supplied.
-3. Validate the scenario, mode, and typed parameters before database work.
-4. Resolve and statically validate the connection string.
-5. Connect and verify the database-scoped marker.
-6. Apply pending EF Core migrations.
-7. Construct `BuilderContext`, `SeedScenarioRegistry`, and `SeedScenarioRunner`.
-8. Run the selected scenario and write its report.
-
-The tool creates `ApplicationDbContext` directly. It does not boot WebApi, Redis, SignalR, LocalStack, queues, or other application infrastructure.
-
-### The registry is the catalog
-
-`tools/EMSmart.Seeder/SeedData/Registry/SeedScenarioRegistry.cs` is the single catalog of:
-
-- Stable scenario names and aliases
-- Human-readable descriptions
-- Typed parameters and defaults
-- Supported run modes
-- Scenario factories
-
-This is why adding one registration automatically makes a scenario visible to both `list` and `describe`, recipe validation, CLI parameter validation, and runtime resolution.
-
-### Scenarios describe business states
-
-A scenario creates a recognizable state an engineer needs, such as:
-
-- An encounter ready for credit posting
-- A Medicare payor/provider state mismatch
-- An encounter positioned at the first step of a deterministic track
-- A realistic population distributed across curated reference data
-
-Scenarios coordinate builders and dependencies. They should express **why the data exists**, while builders contain the reusable mechanics for constructing valid entities.
-
-### Builders create valid entity graphs
-
-Builders live under `tools/EMSmart.Seeder/SeedData/Builders/`. They provide valid defaults and fluent methods such as `WithProvider(...)`, `WithPatient(...)`, or `WithTrack(...)`.
-
-`BuilderContext` provides the shared run state:
-
-- A deterministic `Bogus.Faker` and `Random` based on `--seed`
-- Created-entity tracking and metrics
-- Cache → database → create lookup helpers
-- Idempotent `GetOrCreateSingle` and `GetOrCreateMultiple` helpers
-- Cancellation propagation
-
-Before extending a builder, read [`SEED_DATA_V2_BUILDER_GUIDE.md`](SeedData/SEED_DATA_V2_BUILDER_GUIDE.md).
-
-### The runner is the safety and transaction boundary
-
-Every scenario must execute through `SeedScenarioRunner`. The runner:
-
-- Revalidates the target as guarded PostgreSQL
-- Requires a clean `DbContext`
-- Rejects nested or ambient transactions
-- Opens and owns one transaction for the scenario
-- Commits only a successful scenario report
-- Rolls back failures and cancellation
-- Clears tracked and cached state after rollback
-- Reports only the entities and metrics created by that scenario run
-
-Do not call a scenario's `RunAsync` directly from production code, tests, or scripts. Doing so bypasses the common safety and transaction boundary and is explicitly rejected by `SeedScenarioExecution`.
-
-<details>
-<summary><strong>Check your understanding: what belongs in a scenario instead of a builder?</strong></summary>
-
-A **scenario** describes a business state and coordinates multiple entities. A **builder** encapsulates valid construction of one entity type and reusable fluent customization.
-</details>
-
-## Determinism and run modes
-
-### `upsert` — the everyday default
-
-Use `upsert` while iterating on a feature. Deterministic scenarios reuse scenario-owned data for the same seed instead of creating logical duplicates.
-
-```bash
-dotnet run --project tools/EMSmart.Seeder -- run \
-  --scenario realistic-population \
-  --mode upsert \
-  --seed 34567
-```
-
-### `append` — create another independent set
-
-Use `append` when you need additional records. Supporting scenarios incorporate the unique run key into their natural keys.
-
-### `reset-scenario` — clean and rebuild one owned data set
-
-Use `reset-scenario` when a clean copy of a scenario is required. A scenario may support this mode only when it has a narrow ownership marker, such as a dedicated seed-identity prefix, and can delete only its own rows.
-
-### Deterministic data rules
-
-- Use `BuilderContext.Faker`, builder `Faker`, or `BuilderContext.Random`; do not create an unseeded `Faker` inside a deterministic scenario.
-- Use stable natural keys for `upsert`.
-- Use `SeedRunContext.RunKey` only for `append` uniqueness.
-- Store scenario ownership in `Encounter.LegacyAccountId` with `LegacySystem = "EMSmart.Seeder"` and an explicit seed-identity prefix such as `SEED-EA-`.
-- Generate every user-facing `Encounter.EncounterNumber` through `EncounterNumberGenerator` so it uses the canonical `YY-E######` shape, for example `24-E323423`.
-- Running the same scenario in `upsert` mode with the same seed should produce the same logical data.
-
-## Parameters, recipes, and reference data
-
-### Parameters
-
-Scenario parameters are declared in the registry with a name, type, default, description, and required flag. The CLI accepts overrides in either form:
-
-```bash
---param:encounterCount=25
---param:encounterCount 25
-```
-
-Unknown, duplicate, malformed, or incorrectly typed parameters are rejected before the tool connects to PostgreSQL. The combined effective value of all `*Count` parameters cannot exceed 1,000 encounters.
-
-### Recipes
-
-A recipe is the lowest-friction way to share a useful scenario configuration. Recipes live under `tools/EMSmart.Seeder/Recipes/` and must not contain secrets or machine-specific connection strings.
-
-```json
-{
-  "name": "my-workflow-default",
-  "description": "Creates the local state needed to develop My Workflow.",
-  "scenario": "my-workflow",
-  "mode": "upsert",
-  "fakerSeed": 12345,
-  "tenant": "EMS|MC",
-  "parameters": {
-    "encounterCount": 3
-  }
-}
-```
-
-If an existing scenario already creates the right business state, add a recipe instead of creating another scenario.
-
-### Curated reference data
-
-Every registered scenario accepts the common reference-data parameters:
-
-| Parameter | Purpose |
-| --- | --- |
-| `referenceDataProfile` | Imports a named curated profile, such as `local-default`. |
-| `useReferenceData` | Shortcut for `referenceDataProfile=local-default`. |
-| `geographicDistribution` | Uses curated geographic residence profiles where the scenario supports it. |
-
-Checked-in local defaults live under `tools/EMSmart.Seeder/reference-data/local-default-v1/`. Exported stage data is source material only and must not be committed as a curated bundle.
-
-### Refreshing the curated reference data
-
-Most engineers never need this. The checked-in `local-default-v1` bundle is maintained by exporting reviewed reference tables from a dev or stage database with `tools/EMSmart.Seeder/scripts/GetDevLevelAndWriteToJson.py`, then curating that export into a new versioned bundle.
-
-The script is deliberately fail-closed:
-
-- Only tables and columns explicitly listed in its `EXPORT_TABLES` config are exported — never `SELECT *`.
-- Table and column names matching PHI/PII-risk patterns are blocked unless the script contains a reviewed exception.
-- Only `dev` and `stage` source environments are accepted; production is always refused.
-- The database session runs in a read-only transaction, and every exported row is scanned for sensitive values.
-
-```bash
-python -m pip install "psycopg[binary]"
-
-python tools/EMSmart.Seeder/scripts/GetDevLevelAndWriteToJson.py \
-  --connection-string "$REFDATA_STAGE_CONNECTION" \
-  --source-environment stage \
-  --output tools/EMSmart.Seeder/reference-data/stage-current \
-  --overwrite
-```
-
-The output lands in `reference-data/stage-current/`, which is gitignored. Review it, copy the reviewed files into a new `local-default-v<n>/` bundle with a matching profile file, and commit only the curated bundle.
-
-## Add a new scenario
-
-Use this path when no existing scenario or recipe can represent the business state you need.
-
-### 1. Define the outcome and ownership boundary
-
-Before writing code, identify:
-
-- The exact state an engineer needs to observe
-- The smallest entity graph that represents it
-- A stable scenario name
-- Deterministic natural keys for `upsert`
-- A unique run-key strategy for `append`, if supported
-- A narrow ownership marker for cleanup, if `reset-scenario` is supported
-
-If safe, scenario-owned cleanup cannot be expressed, do not advertise `ResetScenario`.
-
-### 2. Reuse builders and baseline data
-
-Create the scenario under:
-
-```text
-tools/EMSmart.Seeder/SeedData/Scenarios/
-```
-
-Use existing builders and `BuilderContext.GetOrCreate...` helpers. Call `BasicDataHelper.EnsureAsync(...)` when the scenario depends on the common baseline.
-
-A good reference implementation is [`BasicDataScenario.cs`](SeedData/Scenarios/BasicDataScenario.cs) or [`RealisticPopulationScenario.cs`](SeedData/Scenarios/RealisticPopulationScenario.cs). They demonstrate baseline reuse, deterministic seeding, and execution through the shared lifecycle.
-
-The important lifecycle shape is:
-
-```csharp
-async Task<SeedRunReport> ISeedScenario.RunAsync(
-    SeedRunContext context,
-    CancellationToken cancellationToken)
-{
-    return await SeedScenarioExecution.RunAsync("my-workflow", context, async () =>
-    {
-        if (context.Mode == SeedRunMode.ResetScenario)
-        {
-            await CleanupOwnedDataAsync(context, cancellationToken);
-        }
-
-        await BasicDataHelper.EnsureAsync(context, cancellationToken);
-
-        var runKey = context.Mode == SeedRunMode.Append
-            ? context.RunKey
-            : context.FakerSeed.ToString();
-
-        // Coordinate builders here using deterministic natural keys.
-        await BuildWorkflowAsync(context, runKey, cancellationToken);
-    });
-}
-```
-
-`SeedScenarioExecution` creates the scenario report. `SeedScenarioRunner` owns the transaction; the scenario must not open or commit one itself.
-
-### 3. Register the scenario
-
-Add one registration to `SeedScenarioRegistry`:
-
-```csharp
-Register(
-    "my-workflow",
-    "Local data for My Workflow development.",
-    new[]
-    {
-        new SeedParameterDefinition(
-            "encounterCount",
-            "int",
-            3,
-            "Number of workflow encounters to create.",
-            false)
-    },
-    new[] { "Upsert", "Append", "ResetScenario" },
-    context => new MyWorkflowScenario(context));
-```
-
-Register an alias only when engineers already use another established name.
-
-### 4. Add a recipe for the common case
-
-Put the reviewed defaults in `tools/EMSmart.Seeder/Recipes/<area>/`. The scenario remains flexible; the recipe gives the team a one-command path.
-
-### 5. Test the extension at the right boundaries
-
-At minimum, verify:
-
-- The registry lists and describes the scenario.
-- Unknown, malformed, and out-of-range parameters fail before database access.
-- `upsert` reruns without logical duplicates.
-- `append` creates a distinct data set when supported.
-- `reset-scenario` deletes only scenario-owned rows when supported.
-- A mid-scenario failure rolls back all scenario changes.
-- Generated data satisfies EF Core and PostgreSQL constraints.
-
-Use the patterns in `tests/Seeder.IntegrationTests/`, especially:
-
-- `ScenarioCatalogRecipeValidationTests.cs`
-- `SeedScenarioRunnerTransactionTests.cs`
-- `SeederDatabaseIntegrationTests.cs`
-- `SeederSafetyRegressionTests.cs`
-
-### 6. Verify the engineer experience
-
-```bash
-dotnet run --project tools/EMSmart.Seeder -- list
-dotnet run --project tools/EMSmart.Seeder -- describe my-workflow
-dotnet run --project tools/EMSmart.Seeder -- run \
-  --scenario my-workflow \
-  --mode upsert \
-  --seed 12345
-dotnet test tests/Seeder.IntegrationTests/ --verbosity minimal
-```
-
-If another engineer cannot discover and run the new scenario from these commands, the extension is not finished.
-
-<details>
-<summary><strong>Check your understanding: when should you add only a recipe?</strong></summary>
-
-Add only a **recipe** when an existing scenario already creates the required business state and the team merely needs shared parameter values and a stable seed.
-</details>
-
-## Safety model
-
-The Seeder is local-only by design. There is no bypass flag.
-
-### Static connection-string check
-
-The host must be one of:
-
-- `localhost`
-- `127.0.0.1`
-- `::1`
-- `host.docker.internal`
-- `postgres`
-- `postgres.local`
-- `ems-postgres`
-- `ems-localstack-postgres`
-
-Database names containing `prod`, `production`, `stage`, `staging`, or `preprod` are always rejected. Other names must be exactly `ems-dev`, `ems-local`, or `emsmart-seeder-tests`, or end with `-dev`, `-local`, `-test`, or `-tests`.
-
-### Connected database check
-
-After connecting, the tool requires:
+The connection string comes from `--connection-string`, then `EMSEEDER_CONNECTION`, then `appsettings.Development.json` and `appsettings.json`. Prefer the environment variable, because command-line values can show up in shell history. A database you created yourself needs the marker:
 
 ```sql
-ALTER DATABASE <database_name> SET emsmart.seeder_target = 'local-v1';
+ALTER DATABASE "my-fixtures-local" SET emsmart.seeder_target = 'local-v1';
 ```
 
-Both checks run before the scenario transaction. A tunnel, proxy, misleading database name, or missing marker does not bypass the guard.
+`clean` deletes encounters, patients, credit groups and their dependent rows and keeps reference data. It only runs against the local Docker database on port 5433.
 
-### Transaction behavior
+## Code layout
 
-Migrations run before and outside the scenario transaction. Each scenario then owns one atomic transaction:
-
-- Success → commit
-- Failed report → rollback
-- Exception → rollback
-- Ctrl+C → cancellation and rollback
-
-## Reports and exit codes
-
-Successful scenario executions write JSON under `artifacts/seeder-runs/`. Reports include the scenario, recipe, mode, seed, tenant, target database, timestamps, created entity counts, generated natural keys, metrics, and warnings.
-
-Failures before scenario execution are printed to stderr and do not create a report.
-
-| Exit code | Meaning |
+| Path | Role |
 | --- | --- |
-| `0` | Run succeeded. |
-| `1` | Validation, connection, guard, migration, execution, or cancellation failure. |
-| `2` | `reset-scenario` confirmation was declined or unavailable. |
+| `Program.cs`, `Cli/CliParser.cs` | Commands and arguments. |
+| `DatabaseGuard.cs` | Target checks: local host, scratch name, marker, confirmations. |
+| `Model/ModelGraphEngine.cs` | Inserts any EF entity, filling required columns and parents from the model. |
+| `Model/ModelAwareCleanup.cs` | Deletes encounters and patients with their dependents in FK order. |
+| `Specs/SpecValidator.cs`, `Specs/SeedSpec.cs` | Spec shape, validation and `schema` output. |
+| `Specs/BaselineLookups.cs` | The lookups every run ensures. |
+| `Specs/SpecRunner.cs` | The transaction, lock, modes and encounter graph. |
+| `Specs/BuiltInScenarios.cs` | Finds `scenarios/*.json`. |
 
-## Troubleshooting
+## Tests
 
-| Symptom | Resolution |
-| --- | --- |
-| No connection string | Set `EMSEEDER_CONNECTION` in the current shell. |
-| Database name or host rejected | Use a guarded local PostgreSQL target and an approved `-local`, `-dev`, or `-test` database name. |
-| Missing `emsmart.seeder_target=local-v1` | Run the `ALTER DATABASE` command from the setup section, then retry. |
-| Unknown parameter | Run `describe <scenario>` and use the exact listed name. |
-| Invalid parameter type | Match the parameter's declared `int`, `bool`, or `string` type. |
-| Combined encounter count exceeds 1,000 | Reduce the effective encounter count parameters. |
-| Reset exits with code 2 | Confirm interactively or pass `--yes` for a non-interactive local run. |
-| Npgsql enum error after migration | Close external connections and rerun; the CLI reloads PostgreSQL types after migrations. |
-| Docker-backed tests fail | Verify the Docker daemon is running. |
-
-## Validation commands
-
-```bash
-dotnet build tools/EMSmart.Seeder/EMSmart.Seeder.csproj --verbosity minimal
-dotnet run --project tools/EMSmart.Seeder -- --help
-dotnet run --project tools/EMSmart.Seeder -- list
-dotnet run --project tools/EMSmart.Seeder -- describe realistic-population
-dotnet test tests/Seeder.IntegrationTests/ --verbosity minimal
+```sh
+dotnet test tests/Seeder.IntegrationTests/Seeder.IntegrationTests.csproj -p:EmsmartBackendRoot=<absolute-backend-path> -p:SkipMigrations=true
 ```
+
+The database tests start Postgres with Testcontainers, so Docker must be running.

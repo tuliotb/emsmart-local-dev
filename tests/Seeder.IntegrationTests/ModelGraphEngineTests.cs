@@ -2,8 +2,6 @@ using System.Text.Json;
 using EMSmart.Seeder.Infrastructure;
 using EMSmart.Seeder.Model;
 using EMSmartApi.Domain.Entities;
-using EMSmartApi.Infrastructure.Persistence.SeedDataV2.Builders;
-using EMSmartApi.Infrastructure.Persistence.SeedDataV2.Core;
 
 namespace EMSmart.Seeder.IntegrationTests;
 
@@ -18,7 +16,7 @@ public sealed class ModelGraphEngineTests
     {
         var (provider, db) = DbContextFactory.Create("Host=localhost;Database=unused;Username=unused");
         using var services = provider;
-        var engine = new ModelGraphEngine(new BuilderContext(db));
+        var engine = new ModelGraphEngine(new SeedContext(db));
 
         Assert.Equal(expected, engine.ResolveEntityType(name).ClrType);
     }
@@ -31,7 +29,7 @@ public sealed class ModelGraphEngineTests
     {
         var (provider, db) = DbContextFactory.Create("Host=localhost;Database=unused;Username=unused");
         using var services = provider;
-        var engine = new ModelGraphEngine(new BuilderContext(db));
+        var engine = new ModelGraphEngine(new SeedContext(db));
         var value = property == "key" ? new string('a', 129) : null;
 
         var ex = await Assert.ThrowsAsync<SeedValidationException>(() => engine.CreateEntityAsync("EncounterTag",
@@ -51,11 +49,16 @@ public sealed class ModelGraphEngineTests
     {
         var (provider, db) = DbContextFactory.Create("Host=localhost;Database=unused;Username=unused");
         using var services = provider;
-        var first = new BuilderContext(db, 1024);
-        var second = new BuilderContext(db, 1024);
+        var first = new SeedContext(db, 1024);
+        var second = new SeedContext(db, 1024);
         var engine = new ModelGraphEngine(first);
-        var entity = new EncounterBuilder(first).WithProvider(new Provider { Id = 1 })
-            .WithPatient(new Patient { Id = 1 }).BuildWithoutSave();
+        var entity = new Encounter { ProviderId = 1, PatientId = 1, EncounterSequence = 1 };
+        // An existing row is complete, so give the bare entity its required text columns.
+        foreach (var property in db.Model.FindEntityType(typeof(Encounter))!.GetProperties()
+            .Where(property => !property.IsNullable && property.ClrType == typeof(string) && property.PropertyInfo is not null))
+        {
+            property.PropertyInfo!.SetValue(entity, property.PropertyInfo.GetValue(entity) ?? "x");
+        }
         var values = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>("""
             {"status":"Approved","dateOfServiceDate":"2026-03-05T10:00:00Z","loadedMileage":"12.5","isMedicallyNecessary":"true"}
             """)!;

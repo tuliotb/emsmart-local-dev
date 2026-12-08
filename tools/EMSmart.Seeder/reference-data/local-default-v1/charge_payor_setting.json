@@ -1,5 +1,0 @@
-[
-  {"id": 2, "charge_id": 9, "payor_id": 223, "override_hcpcs_code": "A0429"},
-  {"id": 3, "charge_id": 10, "payor_id": 1446, "override_hcpcs_code": "A0427"},
-  {"id": 4, "charge_id": 11, "payor_id": 1438, "override_hcpcs_code": "A0429"}
-]

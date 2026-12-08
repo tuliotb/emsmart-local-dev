@@ -20,6 +20,8 @@ public static class SpecValidator
         ["Medicare"] = "Medicare",
         ["Medicaid"] = "Medicaid",
         ["SelfPay"] = "Self-Pay",
+        // The payor type's own name is accepted too.
+        ["Self-Pay"] = "Self-Pay",
         ["Commercial"] = "Commercial"
     };
     private static readonly HashSet<string> EncounterIdentityProperties =
@@ -44,16 +46,21 @@ public static class SpecValidator
         }
 
         ValidateKey(spec.Key, "key");
-        ValidateProvider(spec.Provider, "provider");
-        ValidatePayor(spec.Payor, "payor");
+        ValidateProvider(spec.Provider, "provider", engine);
+        ValidatePayor(spec.Payor, "payor", engine);
         ValidatePatient(spec.Patient, "patient");
         if (spec.Encounters is null || spec.Entities is null)
         {
             throw Error("encounters/entities", "Expected arrays.");
         }
-        if (spec.Encounters.Count == 0 && spec.Entities.Count == 0)
+        if (spec.Encounters.Count == 0 && spec.Entities.Count == 0 &&
+            spec.Provider is null && spec.Payor is null && spec.Patient is null)
         {
-            throw Error("encounters/entities", "Supply at least one encounter or generic entity.");
+            throw Error("encounters/entities", "Supply a provider, payor, patient, encounter or generic entity.");
+        }
+        if (spec.Description is { Length: > 500 })
+        {
+            throw Error("description", "Use at most 500 characters.");
         }
         if (IdentityPrefix.Length + spec.Key.Length > 32)
         {
@@ -89,14 +96,17 @@ public static class SpecValidator
             {
                 throw Error($"{path}.key", $"The key '{key}' is already in use or reserved.");
             }
+            links.Add($"{key}.provider");
+            links.Add($"{key}.payor");
+            links.Add($"{key}.patient");
             if (Identity(spec.Key, encounter, i).Length > 32)
             {
                 throw Error($"{path}.key", "The full seed identity exceeds 32 characters. Shorten the spec or encounter key.",
-                    hint: "Full identity is 'SEED-SPEC-<specKey>:<encounterKey>' (max 32 chars total, so specKey + encounterKey must be at most 21 chars).");
+                    hint: "Full identity is 'SEED-SPEC-<specKey>:<encounterKey>' (max 32 chars total, so specKey + encounterKey must be at most 21 chars, or 13 to leave room for the --mode append suffix).");
             }
             ValidateEnum<EncounterStatus>(encounter.Status, $"{path}.status");
-            ValidateProvider(encounter.Provider, $"{path}.provider");
-            ValidatePayor(encounter.Payor, $"{path}.payor");
+            ValidateProvider(encounter.Provider, $"{path}.provider", engine);
+            ValidatePayor(encounter.Payor, $"{path}.payor", engine);
             ValidatePatient(encounter.Patient, $"{path}.patient");
             if (encounter.Mileage < 0)
             {
@@ -114,7 +124,7 @@ public static class SpecValidator
             for (var p = 0; p < encounter.Payors.Count; p++)
             {
                 var payorSpec = encounter.Payors[p] ?? throw Error($"{path}.payors[{p}]", "Expected a payor object.");
-                ValidatePayor(payorSpec, $"{path}.payors[{p}]");
+                ValidatePayor(payorSpec, $"{path}.payors[{p}]", engine);
             }
             if (encounter.Notes.Any(note => string.IsNullOrWhiteSpace(note?.Body)))
             {
@@ -161,7 +171,7 @@ public static class SpecValidator
                 }
                 ValidateEnum<CreditAdjustmentType>(credit.Type, $"{path}.credits[{c}].type");
                 ValidateEnum<EncounterTransactionStatus>(credit.Status, $"{path}.credits[{c}].status");
-                ValidatePayor(credit.Payor, $"{path}.credits[{c}].payor");
+                ValidatePayor(credit.Payor, $"{path}.credits[{c}].payor", engine);
                 if (credit.Description is { } desc && (string.IsNullOrWhiteSpace(desc) || desc.Length > 32))
                 {
                     throw Error($"{path}.credits[{c}].description", "Credit description must be 1 to 32 characters.");
@@ -270,8 +280,25 @@ public static class SpecValidator
         }
     }
 
-    private static void ValidateProvider(ProviderSpec? provider, string path) =>
+    private static void ValidateProvider(ProviderSpec? provider, string path, ModelGraphEngine? engine)
+    {
         ValidateEnum<UsStateCode>(provider?.State, $"{path}.state");
+        ValidateProperties(provider?.Properties, nameof(Provider), path, engine);
+    }
+
+    // Provider and payor properties are checked against the EF model like encounter properties.
+    private static void ValidateProperties(Dictionary<string, JsonElement>? properties, string entity, string path, ModelGraphEngine? engine)
+    {
+        if (properties is null)
+        {
+            return;
+        }
+        foreach (var property in properties.Keys.Where(key => key.Equals("Id", StringComparison.OrdinalIgnoreCase)))
+        {
+            throw Error($"{path}.properties.{property}", "The Seeder owns this identity property.");
+        }
+        engine?.ValidateOverrides(engine.ResolveEntityType(entity), properties);
+    }
 
     // The charge attribute stores quantity at two decimal places.
     internal static decimal ChargeQuantity(ChargeSpec charge) =>
@@ -279,9 +306,10 @@ public static class SpecValidator
 
     internal static string PayorTypeName(string alias) => _payorTypes[alias];
 
-    private static void ValidatePayor(PayorSpec? payor, string path)
+    private static void ValidatePayor(PayorSpec? payor, string path, ModelGraphEngine? engine)
     {
         ValidateEnum<UsStateCode>(payor?.State, $"{path}.state");
+        ValidateProperties(payor?.Properties, nameof(Payor), path, engine);
         if (payor?.Name is { } name && string.IsNullOrWhiteSpace(name))
         {
             throw Error($"{path}.name", "Use a nonempty payor name.");
@@ -335,15 +363,17 @@ public static class SpecValidator
     internal static object Schema() => new
     {
         key = "Required. ASCII letters, digits, hyphens and underscores. LegacyAccountId starts with SEED-SPEC-{key} and fits 32 characters.",
-        provider = new[] { "name", "state", "npi", "ein", "alias" },
-        payor = new[] { "name", "alias", "state" },
+        description = "Optional. Shown by list for built-in scenarios.",
+        provider = new[] { "name", "state", "npi", "ein", "alias", "properties (mapped Provider columns, e.g. isAcceptingMileageOnlyCharges)" },
+        payor = new[] { "name", "alias", "state", "properties (mapped Payor columns, e.g. isFractionalMileageAccepted)" },
         patient = new[] { "firstName", "lastName", "dateOfBirth", "age", "gender", "state", "ssn" },
         encounters = new
         {
-            fields = new[] { "key", "levelOfService", "status", "responseType", "track", "step", "dateOfService", "encounterNumber", "mileage", "chiefComplaint", "provider", "payor", "patient" },
+            fields = new[] { "key", "levelOfService", "status", "responseType", "track", "step", "dateOfService", "encounterNumber", "mileage", "chiefComplaint", "provider", "payor", "payors (ordered: primary first)", "patient" },
             notes = new[] { "body (required)", "category", "isPinned" },
             diagnoses = "Array of ICD-10 codes or diagnosis descriptions.",
-            charges = new[] { "hcpcs (required)", "quantity", "unitPrice (dollars)", "status (Pending|Posted)" },
+            charges = new[] { "key", "hcpcs (required)", "quantity", "unitPrice (dollars)", "status (Pending|Posted)" },
+            credits = new[] { "amount (required, dollars)", "type (CreditAdjustmentType, default Payment)", "description", "status (Pending|Posted)", "chargeKey", "payor", "denialCodes" },
             tags = "Array of tag names.",
             properties = "Object of mapped Encounter scalar properties. BadDebtBalance stores optional fixture metadata in dollars for backends that support the encounter tag."
         },
@@ -352,7 +382,7 @@ public static class SpecValidator
             fields = new[] { "type (required)", "key", "linkTo", "values" },
             type = "EF CLR type or table name.",
             key = "Optional reference name for later entries.",
-            linkTo = "A reference key or { foreignKeyProperty: referenceKey }. Use provider, payor, patient, encounter (one encounter), an encounter key (1-based position by default), or the key of an earlier entity.",
+            linkTo = "A reference key or { foreignKeyProperty: referenceKey }. Use provider, payor, patient, encounter (one encounter), an encounter key (1-based position by default), <encounterKey>.provider|payor|patient, or the key of an earlier entity.",
             values = "Object of mapped scalar properties. Missing required values and relationships are filled from the EF model."
         },
         values = new
@@ -360,7 +390,11 @@ public static class SpecValidator
             status = Enum.GetNames<EncounterStatus>(),
             state = Enum.GetNames<UsStateCode>(),
             gender = Enum.GetNames<Gender>(),
-            levelOfService = new[] { "ALS", "BLS" },
+            levelOfService = new[] { "BLS", "ALS", "ALS2", "SCT" },
+            responseType = new[] { "Emergency", "Non-Emergency" },
+            track = new[] { "Standard Track", "Review Pt Billing Track" },
+            step = BaselineLookups.StandardSteps,
+            creditType = Enum.GetNames<CreditAdjustmentType>(),
             levelOfServiceLookup = "Other levels of service can be selected by their loaded reference name.",
             payorAlias = _payorTypes.Keys
         },

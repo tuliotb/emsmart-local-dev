@@ -5,6 +5,8 @@ namespace EMSmart.Seeder.Specs;
 public sealed record SeedSpec
 {
     public required string Key { get; init; }
+    /// <summary>Shown by <c>list</c> for built-in scenarios.</summary>
+    public string? Description { get; init; }
     public ProviderSpec? Provider { get; init; }
     public PayorSpec? Payor { get; init; }
     public PatientSpec? Patient { get; init; }
@@ -12,8 +14,12 @@ public sealed record SeedSpec
     public IReadOnlyList<EntitySpec> Entities { get; init; } = [];
 }
 
-public sealed record ProviderSpec(string? Name = null, string? State = null, string? Npi = null, string? Ein = null, string? Alias = null);
-public sealed record PayorSpec(string? Name = null, string? Alias = null, string? State = null);
+/// <summary><c>Properties</c> sets mapped Provider columns, such as isAcceptingMileageOnlyCharges, on a created or reused provider.</summary>
+public sealed record ProviderSpec(string? Name = null, string? State = null, string? Npi = null, string? Ein = null, string? Alias = null,
+    Dictionary<string, JsonElement>? Properties = null);
+/// <summary><c>Properties</c> sets mapped Payor columns, such as isFractionalMileageAccepted, on a created or reused payor.</summary>
+public sealed record PayorSpec(string? Name = null, string? Alias = null, string? State = null,
+    Dictionary<string, JsonElement>? Properties = null);
 public sealed record PatientSpec(string? FirstName = null, string? LastName = null, DateOnly? DateOfBirth = null,
     int? Age = null, string? Gender = null, string? State = null, string? Ssn = null);
 

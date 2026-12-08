@@ -69,10 +69,14 @@ internal static class EntitySchema
 
     private static object Describe(IEntityType entity)
     {
+        var table = entity.GetTableName();
+        var storeObject = table is not null
+            ? StoreObjectIdentifier.Table(table, entity.GetSchema())
+            : entity.GetViewName() is { } view ? StoreObjectIdentifier.View(view, entity.GetViewSchema()) : (StoreObjectIdentifier?)null;
         return new
         {
             entity = entity.ClrType.Name,
-            table = entity.GetTableName(),
+            table,
             primaryKey = entity.FindPrimaryKey()?.Properties.Select(property => property.Name).ToArray() ?? [],
             properties = entity.GetProperties().OrderBy(property => property.Name, StringComparer.Ordinal).Select(property =>
             {
@@ -80,6 +84,7 @@ internal static class EntitySchema
                 return new
                 {
                     name = property.Name,
+                    column = storeObject is { } store ? property.GetColumnName(store) : property.GetColumnBaseName(),
                     type = type.Name,
                     required = !property.IsNullable,
                     maxLength = property.GetMaxLength(),

@@ -1,0 +1,6 @@
+{
+  "key": "basic",
+  "description": "Baseline lookups (response types, levels of service, tracks and steps, payor types, payors, ambulance HCPCS charges, ICD-10 diagnoses) plus a default provider and payors. No encounters.",
+  "provider": { "name": "Capital City EMS", "state": "NC" },
+  "payor": { "alias": "Medicare" }
+}

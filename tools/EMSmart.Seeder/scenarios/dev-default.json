@@ -1,0 +1,183 @@
+{
+  "key": "dev",
+  "description": "Ready-to-click local UI sandbox: 2 providers and 10 encounters across New, Pending, Approved, On_Hold and Closed, BLS/ALS/ALS2/SCT, ordered Medicare/Medicaid/Commercial/Self-Pay payors, base rate and mileage charges, payments, contractual allowances and denial codes, diagnoses, notes and chief complaints.",
+  "provider": { "name": "Capital City EMS", "state": "NC" },
+  "encounters": [
+    {
+      "key": "new-bls",
+      "status": "New",
+      "levelOfService": "BLS",
+      "dateOfService": "2026-01-12",
+      "mileage": 6.2,
+      "chiefComplaint": "Fall from standing, wrist pain",
+      "patient": { "firstName": "Eleanor", "lastName": "Whitaker", "age": 84, "gender": "Female", "state": "NC" },
+      "payors": [{ "alias": "Medicare" }],
+      "diagnoses": ["R55"],
+      "notes": [{ "body": "Crew documented patient found on kitchen floor, alert and oriented.", "category": "Clinical" }],
+      "charges": [
+        { "key": "base", "hcpcs": "A0429", "unitPrice": 450.00, "status": "Pending" },
+        { "key": "miles", "hcpcs": "A0425", "quantity": 6.2, "unitPrice": 12.50, "status": "Pending" }
+      ]
+    },
+    {
+      "key": "new-als",
+      "status": "New",
+      "levelOfService": "ALS",
+      "dateOfService": "2026-01-13",
+      "mileage": 9.5,
+      "chiefComplaint": "Chest pain radiating to left arm",
+      "patient": { "firstName": "Marcus", "lastName": "Bell", "age": 61, "gender": "Male", "state": "NC" },
+      "payors": [{ "name": "BLUE CROSS COMMERCIAL" }],
+      "diagnoses": ["R07.9", "I21.9"],
+      "charges": [
+        { "key": "base", "hcpcs": "A0427", "unitPrice": 650.00, "status": "Pending" },
+        { "key": "miles", "hcpcs": "A0425", "quantity": 9.5, "unitPrice": 12.50, "status": "Pending" }
+      ]
+    },
+    {
+      "key": "pend-med",
+      "status": "Pending",
+      "levelOfService": "BLS",
+      "dateOfService": "2026-01-05",
+      "mileage": 4.8,
+      "chiefComplaint": "Shortness of breath",
+      "patient": { "firstName": "Rosa", "lastName": "Delgado", "age": 46, "gender": "Female", "state": "NC" },
+      "payors": [{ "alias": "Medicaid" }],
+      "diagnoses": ["R06.02"],
+      "notes": [{ "body": "Waiting on Medicaid eligibility response.", "category": "Billing" }],
+      "charges": [
+        { "key": "base", "hcpcs": "A0429", "unitPrice": 450.00 },
+        { "key": "miles", "hcpcs": "A0425", "quantity": 4.8, "unitPrice": 12.50 }
+      ]
+    },
+    {
+      "key": "pend-2pay",
+      "status": "Pending",
+      "levelOfService": "ALS",
+      "dateOfService": "2026-01-02",
+      "mileage": 14,
+      "chiefComplaint": "Syncope while driving",
+      "patient": { "firstName": "Walter", "lastName": "Greene", "age": 72, "gender": "Male", "state": "NC" },
+      "payors": [{ "alias": "Medicare" }, { "name": "BLUE CROSS COMMERCIAL" }],
+      "diagnoses": ["R55", "R07.9"],
+      "charges": [
+        { "key": "base", "hcpcs": "A0427", "unitPrice": 650.00 },
+        { "key": "miles", "hcpcs": "A0425", "quantity": 14, "unitPrice": 12.50 }
+      ],
+      "credits": [
+        { "amount": 412.50, "type": "Payment", "chargeKey": "base", "payor": { "alias": "Medicare" } },
+        { "amount": 120.00, "type": "Manual_Contractual_Allowance", "chargeKey": "base", "payor": { "alias": "Medicare" }, "denialCodes": ["CO45"] }
+      ]
+    },
+    {
+      "key": "appr-bls",
+      "status": "Approved",
+      "levelOfService": "BLS",
+      "responseType": "Non-Emergency",
+      "dateOfService": "2025-12-18",
+      "mileage": 11.3,
+      "chiefComplaint": "Scheduled discharge to nursing facility",
+      "patient": { "firstName": "Dorothy", "lastName": "Hale", "age": 88, "gender": "Female", "state": "NC" },
+      "payors": [{ "alias": "Medicare" }, { "alias": "Medicaid" }],
+      "diagnoses": ["S72.001A"],
+      "notes": [{ "body": "Approved after PCS form received.", "category": "Billing", "isPinned": true }],
+      "charges": [
+        { "key": "base", "hcpcs": "A0428", "unitPrice": 350.00 },
+        { "key": "miles", "hcpcs": "A0425", "quantity": 11.3, "unitPrice": 12.50 }
+      ]
+    },
+    {
+      "key": "appr-als2",
+      "status": "Approved",
+      "levelOfService": "ALS2",
+      "dateOfService": "2025-12-20",
+      "mileage": 18.6,
+      "chiefComplaint": "Cardiac arrest, ROSC on scene",
+      "provider": { "name": "Coastal County Ambulance", "state": "NC" },
+      "patient": { "firstName": "Gerald", "lastName": "Fowler", "age": 67, "gender": "Male", "state": "NC" },
+      "payors": [{ "name": "BLUE CROSS COMMERCIAL" }],
+      "diagnoses": ["I21.9"],
+      "charges": [
+        { "key": "base", "hcpcs": "A0433", "unitPrice": 900.00 },
+        { "key": "miles", "hcpcs": "A0425", "quantity": 18.6, "unitPrice": 12.50 }
+      ],
+      "credits": [
+        { "amount": 600.00, "type": "Payment", "chargeKey": "base" },
+        { "amount": 60.00, "type": "Manual_Contractual_Allowance", "chargeKey": "miles", "denialCodes": ["CO45"] }
+      ]
+    },
+    {
+      "key": "hold-sct",
+      "status": "On_Hold",
+      "levelOfService": "SCT",
+      "responseType": "Non-Emergency",
+      "dateOfService": "2025-12-28",
+      "mileage": 42,
+      "chiefComplaint": "Interfacility transfer on ventilator",
+      "provider": { "name": "Coastal County Ambulance", "state": "NC" },
+      "patient": { "firstName": "Nina", "lastName": "Patel", "age": 39, "gender": "Female", "state": "NC" },
+      "payors": [{ "name": "BLUE CROSS COMMERCIAL" }, { "alias": "SelfPay" }],
+      "diagnoses": ["R06.02"],
+      "notes": [{ "body": "On hold: prior authorization requested from commercial plan.", "category": "Billing" }],
+      "charges": [
+        { "key": "base", "hcpcs": "A0434", "unitPrice": 1100.00 },
+        { "key": "miles", "hcpcs": "A0425", "quantity": 42, "unitPrice": 12.50 }
+      ]
+    },
+    {
+      "key": "hold-deny",
+      "status": "On_Hold",
+      "levelOfService": "BLS",
+      "dateOfService": "2025-12-10",
+      "mileage": 3.1,
+      "chiefComplaint": "Minor motor vehicle collision, neck pain",
+      "patient": { "firstName": "Tyler", "lastName": "Nguyen", "age": 24, "gender": "Male", "state": "NC" },
+      "payors": [{ "alias": "Medicaid" }],
+      "charges": [
+        { "key": "base", "hcpcs": "A0429", "unitPrice": 450.00 },
+        { "key": "miles", "hcpcs": "A0425", "quantity": 3.1, "unitPrice": 12.50 }
+      ],
+      "credits": [
+        { "amount": 38.75, "type": "Denial", "chargeKey": "miles", "denialCodes": ["CO97"] }
+      ]
+    },
+    {
+      "key": "closed-pd",
+      "status": "Closed",
+      "levelOfService": "ALS",
+      "dateOfService": "2025-11-21",
+      "mileage": 7.4,
+      "chiefComplaint": "Diabetic emergency, altered mental status",
+      "patient": { "firstName": "Eleanor", "lastName": "Whitaker", "age": 84, "gender": "Female", "state": "NC" },
+      "payors": [{ "alias": "Medicare" }],
+      "diagnoses": ["R55"],
+      "charges": [
+        { "key": "base", "hcpcs": "A0427", "unitPrice": 650.00 },
+        { "key": "miles", "hcpcs": "A0425", "quantity": 7.4, "unitPrice": 12.50 }
+      ],
+      "credits": [
+        { "amount": 540.00, "type": "Payment", "chargeKey": "base" },
+        { "amount": 110.00, "type": "Manual_Contractual_Allowance", "chargeKey": "base", "denialCodes": ["CO45"] },
+        { "amount": 92.50, "type": "Payment", "chargeKey": "miles" }
+      ]
+    },
+    {
+      "key": "closed-sp",
+      "status": "Closed",
+      "levelOfService": "BLS",
+      "dateOfService": "2025-11-14",
+      "mileage": 5,
+      "chiefComplaint": "Lift assist, minor laceration",
+      "patient": { "firstName": "Kevin", "lastName": "Shaw", "age": 33, "gender": "Male", "state": "NC" },
+      "payors": [{ "alias": "SelfPay" }],
+      "notes": [{ "body": "Patient paid in full by card.", "category": "General" }],
+      "charges": [
+        { "key": "base", "hcpcs": "A0429", "unitPrice": 450.00 },
+        { "key": "miles", "hcpcs": "A0425", "quantity": 5, "unitPrice": 12.50 }
+      ],
+      "credits": [
+        { "amount": 512.50, "type": "Payment", "description": "Patient payment" }
+      ]
+    }
+  ]
+}

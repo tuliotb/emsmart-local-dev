@@ -3,14 +3,13 @@ using System.Linq.Expressions;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using EMSmartApi.Infrastructure.Persistence.SeedDataV2.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace EMSmart.Seeder.Model;
 
-public sealed class ModelGraphEngine(BuilderContext context)
+public sealed class ModelGraphEngine(SeedContext context)
 {
     private static readonly JsonSerializerOptions ValueOptions = new()
     {
@@ -21,7 +20,7 @@ public sealed class ModelGraphEngine(BuilderContext context)
     private static readonly MethodInfo QueryMethod = typeof(ModelGraphEngine)
         .GetMethod(nameof(QueryAsync), BindingFlags.NonPublic | BindingFlags.Instance)!;
 
-    private DbContext Db => (DbContext)context.DbContext;
+    private DbContext Db => context.DbContext;
 
     public static IEntityType? FindEntityType(IModel model, string name)
     {
@@ -118,13 +117,38 @@ public sealed class ModelGraphEngine(BuilderContext context)
             }
         }
 
-        // Some unique indexes, such as Label's case-normalized name, were
-        // created in SQL and have no EF index metadata. Match a supplied name
-        // or linked row using all explicit values when no mapped key matched.
+        // Some unique indexes, such as Location's or Label's name, were created in SQL
+        // and have no EF index metadata. Match all explicit values first; if that misses
+        // on a named entity not owned by an Encounter, fall back to Name (keeping any
+        // supplied Provider scope) so Append/Upsert with extra attributes does not hit 23505.
         if ((links.Count > 0 || values.Any(pair => pair.Value is string && pair.Key.Name.EndsWith("Name", StringComparison.Ordinal))) &&
             values.Count > 0)
         {
-            return await FindAsync(type, values, ct);
+            var exact = await FindAsync(type, values, ct);
+            if (exact is not null)
+            {
+                return exact;
+            }
+        }
+
+        var nameProperty = values.Keys.FirstOrDefault(property => property.Name == "Name" && values[property] is string);
+        var hasEncounterLink = links.Values.Any(parent => parent is EMSmartApi.Domain.Entities.Encounter) ||
+            type.GetForeignKeys().Any(fk => fk.PrincipalEntityType.ClrType == typeof(EMSmartApi.Domain.Entities.Encounter) &&
+                fk.Properties.Any(values.ContainsKey));
+        if (nameProperty is not null && !hasEncounterLink)
+        {
+            var criteria = new Dictionary<IProperty, object?> { [nameProperty] = values[nameProperty] };
+            foreach (var fk in type.GetForeignKeys())
+            {
+                foreach (var property in fk.Properties)
+                {
+                    if (values.TryGetValue(property, out var value) && value is not null)
+                    {
+                        criteria[property] = value;
+                    }
+                }
+            }
+            return await FindAsync(type, criteria, ct);
         }
 
         return null;
@@ -152,80 +176,117 @@ public sealed class ModelGraphEngine(BuilderContext context)
                 entry.Property(property.Name).CurrentValue = value;
             }
 
-            var foreignKeys = type.GetForeignKeys().ToArray();
-            foreach (var fk in foreignKeys)
-            {
-                var parent = GetLinkedParent(type, fk, links);
-                var specified = fk.Properties.Where(supplied.ContainsKey).ToArray();
-                if (specified.Length == fk.Properties.Count || specified.Any(property => supplied[property] is null))
-                {
-                    if (parent is not null)
-                    {
-                        foreach (var (property, value) in ForeignKeyValues(fk, parent))
-                        {
-                            if (supplied.TryGetValue(property, out var explicitValue) && !Equals(value, explicitValue))
-                            {
-                                throw Invalid(type, property, "The linked row conflicts with the supplied foreign key.");
-                            }
-                        }
-                    }
-                    continue;
-                }
-                if (parent is null && !fk.IsRequired)
-                {
-                    continue;
-                }
-                if (specified.Length > 0 && parent is null)
-                {
-                    var criteria = specified.ToDictionary(property =>
-                        fk.PrincipalKey.Properties[fk.Properties.ToList().IndexOf(property)], property => supplied[property]);
-                    parent = await FindAsync(fk.PrincipalEntityType, criteria, ct)
-                        ?? throw Invalid(type, specified[0], "The supplied foreign key values match no principal row.");
-                }
-
-                var principal = fk.PrincipalEntityType;
-                parent ??= context.GetCached(principal.ClrType).FirstOrDefault();
-                parent ??= await FindAsync(principal, new Dictionary<IProperty, object?>(), ct);
-                parent ??= await CreateAsync(principal, null, links, path, ct);
-                foreach (var (property, value) in ForeignKeyValues(fk, parent))
-                {
-                    if (supplied.TryGetValue(property, out var explicitValue) && !Equals(value, explicitValue))
-                    {
-                        throw Invalid(type, property, "The linked row conflicts with the supplied foreign key.");
-                    }
-                    entry.Property(property.Name).CurrentValue = value;
-                }
-            }
-
-            var fkProperties = foreignKeys.SelectMany(fk => fk.Properties).ToHashSet();
-            var generated = new HashSet<IProperty>();
-            foreach (var property in type.GetProperties())
-            {
-                if (property.IsNullable || supplied.ContainsKey(property) || fkProperties.Contains(property) ||
-                    property.ValueGenerated == ValueGenerated.OnAddOrUpdate ||
-                    (property.GetDefaultValueSql() is not null && (Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType) != typeof(DateTime)) ||
-                    (property.IsKey() && property.ValueGenerated != ValueGenerated.Never))
-                {
-                    continue;
-                }
-                if (IsUnset(property, entry.Property(property.Name).CurrentValue))
-                {
-                    entry.Property(property.Name).CurrentValue = DefaultValue(type, property);
-                    generated.Add(property);
-                }
-            }
-
-            ValidateEntry(entry, added: true);
-            await EnsureUniqueDefaultsAsync(entry, generated, ct);
-            Db.Add(entity);
-            await Db.SaveChangesAsync(ct);
-            context.Register(entity);
-            return entity;
+            return await CompleteAndSaveAsync(type, entity, supplied, links, path, ct);
         }
         finally
         {
             path.Remove(type);
         }
+    }
+
+    /// <summary>
+    /// Inserts a typed entity. Values already set on it are kept; missing required
+    /// columns and required parents are filled from the EF model, as for generic entities.
+    /// </summary>
+    public async Task<T> InsertAsync<T>(T entity, IReadOnlyDictionary<string, JsonElement>? overrides = null,
+        CancellationToken ct = default) where T : class
+    {
+        var type = Db.Model.FindEntityType(typeof(T)) ?? ResolveEntityType(typeof(T).Name);
+        CheckWritable(type);
+        var entry = Db.Entry(entity);
+        var explicitOverrides = ReadOverrides(type, overrides);
+        foreach (var (property, value) in explicitOverrides)
+        {
+            if (property.IsKey())
+            {
+                throw Invalid(type, property, "A key cannot be overridden.");
+            }
+            entry.Property(property.Name).CurrentValue = value;
+        }
+        var supplied = type.GetProperties()
+            .Where(property => explicitOverrides.ContainsKey(property) ||
+                (!property.IsShadowProperty() && !IsUnset(property, entry.Property(property.Name).CurrentValue)))
+            .ToDictionary(property => property, property => entry.Property(property.Name).CurrentValue);
+        foreach (var (property, value) in supplied)
+        {
+            ValidateValue(type, property, value);
+        }
+        return (T)await CompleteAndSaveAsync(type, entity, supplied, null, [type], ct);
+    }
+
+    private async Task<object> CompleteAndSaveAsync(IEntityType type, object entity, Dictionary<IProperty, object?> supplied,
+        Dictionary<string, object>? links, HashSet<IEntityType> path, CancellationToken ct)
+    {
+        var entry = Db.Entry(entity);
+        var foreignKeys = type.GetForeignKeys().ToArray();
+        foreach (var fk in foreignKeys)
+        {
+            var parent = GetLinkedParent(type, fk, links);
+            var specified = fk.Properties.Where(supplied.ContainsKey).ToArray();
+            if (specified.Length == fk.Properties.Count || specified.Any(property => supplied[property] is null))
+            {
+                if (parent is not null)
+                {
+                    foreach (var (property, value) in ForeignKeyValues(fk, parent))
+                    {
+                        if (supplied.TryGetValue(property, out var explicitValue) && !Equals(value, explicitValue))
+                        {
+                            throw Invalid(type, property, "The linked row conflicts with the supplied foreign key.");
+                        }
+                    }
+                }
+                continue;
+            }
+            if (parent is null && !fk.IsRequired)
+            {
+                continue;
+            }
+            if (specified.Length > 0 && parent is null)
+            {
+                var criteria = specified.ToDictionary(property =>
+                    fk.PrincipalKey.Properties[fk.Properties.ToList().IndexOf(property)], property => supplied[property]);
+                parent = await FindAsync(fk.PrincipalEntityType, criteria, ct)
+                    ?? throw Invalid(type, specified[0], "The supplied foreign key values match no principal row.");
+            }
+
+            var principal = fk.PrincipalEntityType;
+            parent ??= context.GetCached(principal.ClrType).FirstOrDefault();
+            parent ??= await FindAsync(principal, new Dictionary<IProperty, object?>(), ct);
+            parent ??= await CreateAsync(principal, null, links, path, ct);
+            foreach (var (property, value) in ForeignKeyValues(fk, parent))
+            {
+                if (supplied.TryGetValue(property, out var explicitValue) && !Equals(value, explicitValue))
+                {
+                    throw Invalid(type, property, "The linked row conflicts with the supplied foreign key.");
+                }
+                entry.Property(property.Name).CurrentValue = value;
+            }
+        }
+
+        var fkProperties = foreignKeys.SelectMany(fk => fk.Properties).ToHashSet();
+        var generated = new HashSet<IProperty>();
+        foreach (var property in type.GetProperties())
+        {
+            if (property.IsNullable || supplied.ContainsKey(property) || fkProperties.Contains(property) ||
+                property.ValueGenerated == ValueGenerated.OnAddOrUpdate ||
+                (property.GetDefaultValueSql() is not null && (Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType) != typeof(DateTime)) ||
+                (property.IsKey() && property.ValueGenerated != ValueGenerated.Never))
+            {
+                continue;
+            }
+            if (IsUnset(property, entry.Property(property.Name).CurrentValue))
+            {
+                entry.Property(property.Name).CurrentValue = DefaultValue(type, property);
+                generated.Add(property);
+            }
+        }
+
+        ValidateEntry(entry, added: true);
+        await EnsureUniqueDefaultsAsync(entry, generated, ct);
+        Db.Add(entity);
+        await Db.SaveChangesAsync(ct);
+        context.Register(entity);
+        return entity;
     }
 
     private async Task EnsureUniqueDefaultsAsync(EntityEntry entry, HashSet<IProperty> generated, CancellationToken ct)
@@ -377,7 +438,9 @@ public sealed class ModelGraphEngine(BuilderContext context)
         }
         if (clrType.IsEnum)
         {
-            return Enum.GetValues(clrType).GetValue(0)!;
+            // 'None' placeholders are usually missing from the Postgres enum type.
+            var names = Enum.GetNames(clrType);
+            return Enum.Parse(clrType, names.FirstOrDefault(name => name != "None") ?? names[0]);
         }
         if (clrType.IsValueType)
         {

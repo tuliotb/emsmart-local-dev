@@ -2,7 +2,6 @@ using System.Text.Json;
 using EMSmart.Seeder.Infrastructure;
 using EMSmart.Seeder.Model;
 using EMSmart.Seeder.Specs;
-using EMSmartApi.Infrastructure.Persistence.SeedDataV2.Core;
 
 namespace EMSmart.Seeder.IntegrationTests;
 
@@ -27,7 +26,7 @@ public sealed class SpecValidatorTests
     {
         var (provider, db) = DbContextFactory.Create("Host=localhost;Database=unused;Username=unused");
         using var services = provider;
-        var engine = new ModelGraphEngine(new BuilderContext(db));
+        var engine = new ModelGraphEngine(new SeedContext(db));
         var spec = SpecValidator.Parse("""
             {
               "key":"test", "provider":{"state":"CA"}, "payor":{"alias":"SelfPay"},
@@ -84,11 +83,69 @@ public sealed class SpecValidatorTests
     [InlineData("""{"key":"test","encounters":[{"charges":[{"key":"dup","hcpcs":"A0428"},{"key":"dup","hcpcs":"A0425"}]}]}""", "encounters[0].charges[1].key")]
     [InlineData("""{"key":"test","encounters":[{"charges":[{"hcpcs":"A0428"}],"credits":[{"amount":0}]}]}""", "encounters[0].credits[0].amount")]
     [InlineData("""{"key":"test","entities":[{"type":"Label","linkTo":"missing"}]}""", "entities[0].linkTo")]
+    [InlineData("""{"key":"test"}""", "encounters/entities")]
+    [InlineData("""{"key":"has space","encounters":[{}]}""", "key")]
+    [InlineData("""{"key":"abcdefghijklmnopqrstuvw","encounters":[{}]}""", "key")]
+    [InlineData("""{"key":"abcdefghijklmnop","encounters":[{"key":"abcdefg"}]}""", "encounters[0].key")]
+    [InlineData("""{"key":"test","provider":{"properties":{"id":5}},"encounters":[{}]}""", "provider.properties.id")]
+    [InlineData("""{"key":"test","encounters":[{"payors":[{"name":"X","properties":{"Id":1}}]}]}""", "encounters[0].payors[0].properties.Id")]
+    [InlineData("""{"key":"test","encounters":[{"properties":{"legacyAccountId":"x"}}]}""", "encounters[0].properties.legacyAccountId")]
+    [InlineData("""{"key":"test","encounters":[{"charges":[{"hcpcs":"A04250"}]}]}""", "encounters[0].charges")]
+    [InlineData("""{"key":"test","encounters":[{"charges":[{"key":"a","hcpcs":"A0428"}],"credits":[{"amount":1,"type":"Bogus"}]}]}""", "encounters[0].credits[0].type")]
+    [InlineData("""{"key":"test","encounters":[{"charges":[{"key":"a","hcpcs":"A0428"}],"credits":[{"amount":1,"denialCodes":[""]}]}]}""", "encounters[0].credits[0].denialCodes")]
     public void RejectsInvalidSpec(string json, string path)
     {
         var error = Assert.Throws<SeedValidationException>(() => SpecValidator.Parse(json));
 
         Assert.Equal("invalid_spec", error.Error.Code);
         Assert.Equal(path, error.Error.Property);
+    }
+
+    [Fact]
+    public void AcceptsABaselineOnlySpecWithDescription()
+    {
+        var spec = SpecValidator.Parse("""{"key":"basic","description":"Lookups only","provider":{"name":"Capital City EMS"}}""");
+
+        Assert.Equal("Lookups only", spec.Description);
+        Assert.Empty(spec.Encounters);
+    }
+
+    [Fact]
+    public void AcceptsTheLongestKeysThatFitTheIdentity()
+    {
+        var spec = SpecValidator.Parse("""{"key":"abcdefghijklmnop","encounters":[{"key":"abcde"}]}""");
+
+        Assert.Equal(32, SpecValidator.Identity(spec.Key, spec.Encounters[0], 0).Length);
+    }
+
+    [Fact]
+    public void ValidatesProviderAndPayorPropertiesAgainstTheModel()
+    {
+        var (provider, db) = DbContextFactory.Create("Host=localhost;Database=unused;Username=unused");
+        using var services = provider;
+        var engine = new ModelGraphEngine(new SeedContext(db));
+
+        var spec = SpecValidator.Parse("""
+            {
+              "key": "props",
+              "provider": { "name": "Prop EMS", "properties": { "isAcceptingMileageOnlyCharges": true } },
+              "encounters": [{
+                "payors": [{ "name": "Whole Miles", "properties": { "isFractionalMileageAccepted": false } }],
+                "charges": [{ "hcpcs": "A0425" }],
+                "credits": [{ "amount": 1.00, "payor": { "alias": "Medicare", "properties": { "isEnabled": true } } }]
+              }]
+            }
+            """, engine);
+        Assert.True(spec.Provider!.Properties!["isAcceptingMileageOnlyCharges"].GetBoolean());
+        Assert.False(spec.Encounters[0].Payors[0].Properties!["isFractionalMileageAccepted"].GetBoolean());
+
+        var unknown = Assert.Throws<SeedValidationException>(() => SpecValidator.Parse(
+            """{"key":"props","provider":{"properties":{"notAColumn":1}},"encounters":[{}]}""", engine));
+        Assert.Equal("Provider", unknown.Error.Entity);
+        Assert.Equal("notAColumn", unknown.Error.Property);
+
+        var wrongType = Assert.Throws<SeedValidationException>(() => SpecValidator.Parse(
+            """{"key":"props","payor":{"properties":{"isFractionalMileageAccepted":"maybe"}},"encounters":[{}]}""", engine));
+        Assert.Equal("Payor", wrongType.Error.Entity);
     }
 }

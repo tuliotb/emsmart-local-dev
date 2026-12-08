@@ -1,0 +1,95 @@
+{
+  "key": "billwf",
+  "description": "Billing and financial encounters: primary plus secondary payors, pending and posted charges, partial payments, contractual allowances, a denial with CO97, and a self-pay balance.",
+  "provider": { "name": "Capital City EMS", "state": "NC" },
+  "encounters": [
+    {
+      "key": "two-pay",
+      "status": "Pending",
+      "levelOfService": "ALS",
+      "dateOfService": "2026-01-03",
+      "mileage": 10,
+      "chiefComplaint": "Chest pain",
+      "patient": { "firstName": "Frank", "lastName": "Morris", "age": 70, "gender": "Male", "state": "NC" },
+      "payors": [{ "alias": "Medicare" }, { "name": "BLUE CROSS COMMERCIAL" }],
+      "diagnoses": ["R07.9"],
+      "charges": [
+        { "key": "base", "hcpcs": "A0427", "unitPrice": 650.00 },
+        { "key": "miles", "hcpcs": "A0425", "quantity": 10, "unitPrice": 12.50 }
+      ],
+      "credits": [
+        { "amount": 420.00, "type": "Payment", "chargeKey": "base", "payor": { "alias": "Medicare" } },
+        { "amount": 105.00, "type": "Manual_Contractual_Allowance", "chargeKey": "base", "payor": { "alias": "Medicare" }, "denialCodes": ["CO45"] },
+        { "amount": 85.00, "type": "Payment", "chargeKey": "base", "payor": { "name": "BLUE CROSS COMMERCIAL" } }
+      ]
+    },
+    {
+      "key": "pending",
+      "status": "New",
+      "levelOfService": "BLS",
+      "dateOfService": "2026-01-10",
+      "mileage": 5.5,
+      "chiefComplaint": "Abdominal pain",
+      "patient": { "firstName": "Grace", "lastName": "Kim", "age": 52, "gender": "Female", "state": "NC" },
+      "payors": [{ "name": "BLUE CROSS COMMERCIAL" }],
+      "charges": [
+        { "key": "base", "hcpcs": "A0429", "unitPrice": 450.00, "status": "Pending" },
+        { "key": "miles", "hcpcs": "A0425", "quantity": 5.5, "unitPrice": 12.50, "status": "Pending" }
+      ]
+    },
+    {
+      "key": "partial",
+      "status": "Approved",
+      "levelOfService": "BLS",
+      "dateOfService": "2025-12-15",
+      "mileage": 8,
+      "chiefComplaint": "Shortness of breath",
+      "patient": { "firstName": "Henry", "lastName": "Adams", "age": 66, "gender": "Male", "state": "NC" },
+      "payors": [{ "alias": "Medicaid" }],
+      "diagnoses": ["R06.02"],
+      "charges": [
+        { "key": "base", "hcpcs": "A0429", "unitPrice": 450.00 },
+        { "key": "miles", "hcpcs": "A0425", "quantity": 8, "unitPrice": 12.50 }
+      ],
+      "credits": [
+        { "amount": 200.00, "type": "Payment", "chargeKey": "base" }
+      ]
+    },
+    {
+      "key": "denied",
+      "status": "Denied",
+      "levelOfService": "ALS2",
+      "dateOfService": "2025-12-02",
+      "mileage": 15,
+      "chiefComplaint": "Seizure",
+      "patient": { "firstName": "Olivia", "lastName": "Turner", "age": 29, "gender": "Female", "state": "NC" },
+      "payors": [{ "alias": "Medicare" }],
+      "charges": [
+        { "key": "base", "hcpcs": "A0433", "unitPrice": 900.00 },
+        { "key": "miles", "hcpcs": "A0425", "quantity": 15, "unitPrice": 12.50 }
+      ],
+      "credits": [
+        { "amount": 187.50, "type": "Denial", "chargeKey": "miles", "denialCodes": ["CO97"] }
+      ]
+    },
+    {
+      "key": "selfpay",
+      "status": "Approved",
+      "levelOfService": "BLS",
+      "responseType": "Non-Emergency",
+      "dateOfService": "2025-11-30",
+      "mileage": 3,
+      "chiefComplaint": "Transport home after discharge",
+      "patient": { "firstName": "Samuel", "lastName": "Price", "age": 45, "gender": "Male", "state": "NC" },
+      "payors": [{ "alias": "SelfPay" }],
+      "diagnoses": ["R69"],
+      "charges": [
+        { "key": "base", "hcpcs": "A0428", "unitPrice": 350.00 },
+        { "key": "miles", "hcpcs": "A0425", "quantity": 3, "unitPrice": 12.50 }
+      ],
+      "credits": [
+        { "amount": 100.00, "type": "Payment", "description": "Patient payment" }
+      ]
+    }
+  ]
+}

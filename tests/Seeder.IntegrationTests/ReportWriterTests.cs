@@ -1,7 +1,5 @@
 using System.Text.Json;
-using EMSmart.Seeder.Models;
 using EMSmart.Seeder.Reporting;
-using EMSmartApi.Infrastructure.Persistence.SeedDataV2.Abstractions;
 
 namespace EMSmart.Seeder.IntegrationTests;
 
@@ -15,7 +13,6 @@ public class ReportWriterTests
         var report = new SeedRunReport
         {
             ScenarioName = "credit-posting",
-            RecipeName = "credit-posting-default",
             Mode = "Upsert",
             FakerSeed = 12345,
             Tenant = "EMS|MC",

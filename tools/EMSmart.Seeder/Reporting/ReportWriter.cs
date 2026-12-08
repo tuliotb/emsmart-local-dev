@@ -1,5 +1,4 @@
 using System.Text.Json;
-using EMSmartApi.Infrastructure.Persistence.SeedDataV2.Abstractions;
 
 namespace EMSmart.Seeder.Reporting;
 
@@ -64,7 +63,6 @@ internal static class ReportWriter
         Console.WriteLine("  SEED RUN REPORT");
         Console.WriteLine(new string('=', 60));
         Console.WriteLine($"  Scenario:     {report.ScenarioName}");
-        Console.WriteLine($"  Recipe:       {report.RecipeName ?? "(none)"}");
         Console.WriteLine($"  Mode:         {report.Mode}");
         Console.WriteLine($"  Seed:         {report.FakerSeed}");
         Console.WriteLine($"  Tenant:       {report.Tenant}");

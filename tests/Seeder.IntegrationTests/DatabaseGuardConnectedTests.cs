@@ -1,4 +1,3 @@
-using EMSmartApi.Infrastructure.Persistence.SeedDataV2.Safety;
 using Npgsql;
 using Testcontainers.PostgreSql;
 
@@ -18,7 +17,7 @@ public sealed class DatabaseGuardConnectedTests : IAsyncLifetime
     {
         await SetMarkerAsync(null);
         await using var connection = await OpenFreshAsync();
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => SeedTargetDatabaseGuard.ValidateConnectedAsync(connection));
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseGuard.ValidateConnectedAsync(connection));
         Assert.Contains("emsmart.seeder_target=local-v1", exception.Message);
         Assert.DoesNotContain("root123", exception.Message);
     }
@@ -30,7 +29,7 @@ public sealed class DatabaseGuardConnectedTests : IAsyncLifetime
         var builder = new NpgsqlConnectionStringBuilder(_container.GetConnectionString()) { Pooling = false, Options = "-c emsmart.seeder_target=local-v1" };
         await using var connection = new NpgsqlConnection(builder.ConnectionString);
         await connection.OpenAsync();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => SeedTargetDatabaseGuard.ValidateConnectedAsync(connection));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseGuard.ValidateConnectedAsync(connection));
     }
 
     [Fact]
@@ -44,7 +43,7 @@ public sealed class DatabaseGuardConnectedTests : IAsyncLifetime
             await using var set = new NpgsqlCommand($"ALTER ROLE {role} SET emsmart.seeder_target = 'local-v1'", setup);
             await set.ExecuteNonQueryAsync();
             await using var connection = await OpenFreshAsync();
-            await Assert.ThrowsAsync<InvalidOperationException>(() => SeedTargetDatabaseGuard.ValidateConnectedAsync(connection));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseGuard.ValidateConnectedAsync(connection));
         }
         finally
         {
@@ -59,7 +58,7 @@ public sealed class DatabaseGuardConnectedTests : IAsyncLifetime
     {
         await SetMarkerAsync("wrong");
         await using var connection = await OpenFreshAsync();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => SeedTargetDatabaseGuard.ValidateConnectedAsync(connection));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseGuard.ValidateConnectedAsync(connection));
     }
 
     [Fact]
@@ -67,7 +66,7 @@ public sealed class DatabaseGuardConnectedTests : IAsyncLifetime
     {
         await SetMarkerAsync("local-v1");
         await using var connection = await OpenFreshAsync();
-        await SeedTargetDatabaseGuard.ValidateConnectedAsync(connection);
+        await DatabaseGuard.ValidateConnectedAsync(connection);
     }
 
     private async Task SetMarkerAsync(string? value)

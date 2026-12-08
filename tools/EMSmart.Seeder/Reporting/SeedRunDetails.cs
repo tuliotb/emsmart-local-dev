@@ -1,6 +1,6 @@
 using EMSmart.Seeder.Specs;
 using EMSmartApi.Domain.Entities;
-using EMSmartApi.Infrastructure.Persistence.SeedDataV2.Core;
+using EMSmart.Seeder.Model;
 using Microsoft.EntityFrameworkCore;
 
 namespace EMSmart.Seeder.Reporting;
@@ -10,10 +10,11 @@ public sealed record SeededEntities(int? ProviderId, int? PayorId, int? PatientI
 
 public sealed record SeededEncounter(int Id, string? EncounterNumber, string? Status,
     int? ProviderId, int? PatientId, int? PrimaryPayorId, string? LevelOfService,
-    int NotesCount, int TagsCount, bool Reused, string ApiUrl, string? UiUrl, SeededEncounterUrls? Urls = null);
+    int NotesCount, int TagsCount, bool Reused, string ApiUrl, string? UiUrl, SeededEncounterUrls? Urls = null,
+    string? Key = null, string? LegacyAccountId = null);
 
 public sealed record SeededEncounterUrls(string Info, string Billing, string Financial, string Charges, string Notes,
-    string? Provider, string? Payor);
+    string? Provider, string? Payor, string? Encounter = null);
 
 internal sealed class SeedRunDetails(DbContext db) : IDisposable
 {
@@ -50,7 +51,7 @@ internal sealed class SeedRunDetails(DbContext db) : IDisposable
 
     private void OnSaved(object? sender, SavedChangesEventArgs args) => _inserted.UnionWith(_pending);
 
-    public async Task<SeededEntities> GetEntitiesAsync(BuilderContext context, CancellationToken ct)
+    public async Task<SeededEntities> GetEntitiesAsync(SeedContext context, IReadOnlyDictionary<string, object>? links, CancellationToken ct)
     {
         var encounters = context.GetCreated<Encounter>().Concat(_inserted.OfType<Encounter>())
             .DistinctBy(encounter => encounter.Id).Where(encounter => encounter.Id > 0).ToArray();
@@ -60,7 +61,7 @@ internal sealed class SeedRunDetails(DbContext db) : IDisposable
         var levels = new Dictionary<int, string?>();
         if (ids.Length > 0)
         {
-            notes = await context.DbContext.EncounterNotes.Where(row => ids.Contains(row.EncounterId))
+            notes = await context.Db.EncounterNotes.Where(row => ids.Contains(row.EncounterId))
                 .GroupBy(row => row.EncounterId).Select(group => new { Id = group.Key, Count = group.Count() })
                 .ToDictionaryAsync(row => row.Id, row => row.Count, ct);
             if (db.Model.FindEntityType(typeof(EncounterTag)) is not null)
@@ -71,8 +72,20 @@ internal sealed class SeedRunDetails(DbContext db) : IDisposable
             }
             var levelIds = encounters.Where(row => row.LevelOfServiceId.HasValue)
                 .Select(row => row.LevelOfServiceId!.Value).Distinct().ToArray();
-            levels = await context.DbContext.LevelsOfService.Where(row => levelIds.Contains(row.Id))
+            levels = await context.Db.LevelsOfService.Where(row => levelIds.Contains(row.Id))
                 .ToDictionaryAsync(row => row.Id, row => row.Name, ct);
+        }
+
+        var encounterKeys = new Dictionary<int, string>();
+        if (links is not null)
+        {
+            foreach (var (key, value) in links)
+            {
+                if (value is Encounter enc && enc.Id > 0 && !string.Equals(key, "encounter", StringComparison.OrdinalIgnoreCase))
+                {
+                    encounterKeys.TryAdd(enc.Id, key);
+                }
+            }
         }
 
         var apiBase = Environment.GetEnvironmentVariable("EMSEEDER_API_URL")?.TrimEnd('/') ?? "http://127.0.0.1:5001";
@@ -84,12 +97,14 @@ internal sealed class SeedRunDetails(DbContext db) : IDisposable
                 $"{apiBase}/v1/encounters/charge-transactions?encounterId={row.Id}",
                 $"{apiBase}/v1/encounter-note?EncounterId={row.Id}",
                 row.ProviderId is int providerId ? $"{apiBase}/v1/providers/{providerId}" : null,
-                row.PrimaryPayorId is int payorId ? $"{apiBase}/v1/payors/{payorId}" : null);
+                row.PrimaryPayorId is int payorId ? $"{apiBase}/v1/payors/{payorId}" : null,
+                encounterUrl);
             return new SeededEncounter(row.Id, row.EncounterNumber, row.Status?.ToString(),
                 row.ProviderId, row.PatientId, row.PrimaryPayorId,
                 row.LevelOfServiceId is int levelId ? levels.GetValueOrDefault(levelId) : null,
                 notes.GetValueOrDefault(row.Id), tags.GetValueOrDefault(row.Id), !_inserted.Contains(row), urls.Info,
-                row.PatientId is int patientId ? $"{uiBase}/rcm-processing/patient/{patientId}?encounterId={row.Id}" : null, urls);
+                row.PatientId is int patientId ? $"{uiBase}/rcm-processing/patient/{patientId}?encounterId={row.Id}" : null, urls,
+                encounterKeys.GetValueOrDefault(row.Id), row.LegacyAccountId);
         }).ToArray();
         var first = details.FirstOrDefault();
         var createdIds = new Dictionary<string, IReadOnlyList<int>>(StringComparer.Ordinal);
@@ -107,10 +122,13 @@ internal sealed class SeedRunDetails(DbContext db) : IDisposable
                 createdIds[group.Key] = groupIds;
             }
         }
+        var linkedProviderId = links?.GetValueOrDefault("provider") is Provider linkedProvider && linkedProvider.Id > 0 ? linkedProvider.Id : (int?)null;
+        var linkedPayorId = links?.GetValueOrDefault("payor") is Payor linkedPayor && linkedPayor.Id > 0 ? linkedPayor.Id : (int?)null;
+        var linkedPatientId = links?.GetValueOrDefault("patient") is Patient linkedPatient && linkedPatient.Id > 0 ? linkedPatient.Id : (int?)null;
         return new SeededEntities(
-            first?.ProviderId ?? _inserted.OfType<Provider>().FirstOrDefault()?.Id,
-            first?.PrimaryPayorId ?? _inserted.OfType<Payor>().FirstOrDefault()?.Id,
-            first?.PatientId ?? _inserted.OfType<Patient>().FirstOrDefault()?.Id, details,
+            first?.ProviderId ?? linkedProviderId ?? _inserted.OfType<Provider>().FirstOrDefault()?.Id,
+            first?.PrimaryPayorId ?? linkedPayorId ?? _inserted.OfType<Payor>().FirstOrDefault()?.Id,
+            first?.PatientId ?? linkedPatientId ?? _inserted.OfType<Patient>().FirstOrDefault()?.Id, details,
             createdIds.Count > 0 ? createdIds : null);
     }
 

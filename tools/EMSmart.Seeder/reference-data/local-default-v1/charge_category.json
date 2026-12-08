@@ -1,7 +1,0 @@
-[
-  {"id": 1, "name": "Non Resident", "is_enabled": true},
-  {"id": 2, "name": "Intercept", "is_enabled": true},
-  {"id": 5, "name": "General", "is_enabled": true},
-  {"id": 6, "name": "Contract", "is_enabled": true},
-  {"id": 39, "name": "Resident", "is_enabled": true}
-]
