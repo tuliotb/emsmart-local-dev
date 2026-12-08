@@ -20,7 +20,7 @@ internal sealed class CliOptions
         ["migrate"] = ["--skip-br", "--force-rebuild", "--adopt"],
         ["build"] = ["--with-migrations", "--no-restore"],
         ["seed"] = [.. SeedSources, "--mode", "--seed", "--dry-run", "--yes"],
-        ["seed-schema"] = ["--entity"],
+        ["seed-schema"] = ["--entity", "--search"],
         ["seed-list"] = [],
         ["seed-validate"] = SeedSources,
         ["clean"] = ["--yes"],
@@ -28,6 +28,7 @@ internal sealed class CliOptions
         ["down"] = ["--drop-db"],
         ["status"] = [],
         ["worker"] = ["--list", "--no-build"],
+        ["frontend"] = ["--stop", "--wait-timeout"],
         ["logs"] = ["--service", "--since", "--grep", "--exclude", "--level", "--trace-id", "--limit", "--all-sessions", "--raw", "--console", "-i", "--ignore-case"],
         ["sql"] = ["--query", "--file", "--limit"],
         ["traces"] = ["--service", "--since", "--trace-id", "--min-ms", "--limit", "--grep", "--all-sessions", "--all-spans"],
@@ -40,6 +41,7 @@ internal sealed class CliOptions
 
     public string Command { get; private set; } = "";
     public bool Help { get; private set; }
+    public bool HasTarget => !string.IsNullOrWhiteSpace(_target);
     public string Target => _target ?? "all";
     public string? ExplicitDb => Value("--db");
     public string? ConfiguredDb { get; set; }
@@ -81,7 +83,7 @@ internal sealed class CliOptions
                 {
                     options._target = argument;
                 }
-                else if (options.Command == "worker" && options._target is null)
+                else if (options.Command is "worker" or "frontend" && options._target is null)
                 {
                     options._target = argument;
                 }
@@ -179,6 +181,14 @@ internal sealed class CliOptions
         {
             throw new CliException("worker requires a queue ID (for example: e2 worker encounter-import-queue) or --list.");
         }
+        if (options.Command == "frontend" && options.Has("--stop") && !string.IsNullOrWhiteSpace(options._target))
+        {
+            throw new CliException("frontend --stop does not accept a checkout path.");
+        }
+        if (options.Command == "seed-schema" && options.Has("--entity") && options.Has("--search"))
+        {
+            throw new CliException("Pass either --entity or --search to seed-schema, not both.");
+        }
         _ = ParseEnvironmentOverrides(options);
         return options;
     }
@@ -238,7 +248,7 @@ internal sealed class CliOptions
             "migrate [--skip-br] [--force-rebuild] [--adopt]" + common,
             "build [api|worker|br|audit|seeder|all] [--with-migrations] [--no-restore]" + common,
             "seed (--spec <json> | --spec-file <path> | --scenario <name>) [--mode upsert|append|reset-scenario] [--seed N] [--dry-run] [--yes]" + common,
-            "seed-schema [--entity <Name>]" + common,
+            "seed-schema [--entity <Name> | --search <text>]" + common,
             "seed-list" + common,
             "seed-validate (--spec <json> | --spec-file <path> | --scenario <name>)" + common,
             "clean --yes" + common,
@@ -246,6 +256,7 @@ internal sealed class CliOptions
             "down [--drop-db]" + common,
             "status" + json,
             "worker (<queue-id> [--no-build] | --list)" + json,
+            "frontend (<path> [--wait-timeout <seconds>] | --stop)" + json,
             "logs [--service <name|all>] [--since <duration>] [--grep <text>] [-i|--ignore-case] [--exclude <text>] [--level <level>] [--trace-id <id>] [--db <name>] [--all-sessions] [--console] [--raw] [--limit <n>]" + json,
             "sql --db <db> (--query <sql> | --file <path>) [--limit <n>]" + json,
             "traces [--service <name>] [--since <duration>] [--grep <text>] [--trace-id <id>] [--min-ms <n>] [--all-sessions] [--all-spans] [--limit <n>]" + json,

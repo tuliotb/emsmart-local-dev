@@ -112,6 +112,29 @@ internal static class Program
                 return await new LocalStack(LocalStack.StateDirectory(), processes, output)
                     .SwitchWorkerQueueAsync(options.Target, workerProjects, options.Has("--no-build"), cancellationToken);
             }
+            if (options.Command == "frontend")
+            {
+                var stop = options.Has("--stop");
+                string? frontendPath = null;
+                if (!stop)
+                {
+                    if (options.HasTarget)
+                    {
+                        frontendPath = options.Target;
+                    }
+                    else
+                    {
+                        var localSettings = ReadLocalSettings(toolingRoot);
+                        if (!string.IsNullOrWhiteSpace(localSettings?.Frontend))
+                        {
+                            frontendPath = Path.GetFullPath(localSettings.Frontend, toolingRoot);
+                        }
+                    }
+                }
+                var timeout = options.Has("--wait-timeout") ? options.WaitTimeoutSeconds : Math.Max(options.WaitTimeoutSeconds, 120);
+                return await new LocalStack(LocalStack.StateDirectory(), processes, output)
+                    .SwitchFrontendAsync(frontendPath, stop, timeout, cancellationToken);
+            }
             if (options.Command == "logs" && options.Has("--console"))
             {
                 var service = options.Value("--service") ?? "api";

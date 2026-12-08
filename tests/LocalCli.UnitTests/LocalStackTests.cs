@@ -344,4 +344,106 @@ public class LocalStackTests
         var env = AppEnvironment.BuildAuditInboxEnvironment(backend.Root, "lab-local");
         Assert.Equal(Path.Combine(LocalStack.StateDirectory(), "audit-inbox"), env["AuditInbox__DataDirectory"]);
     }
+
+    [Fact]
+    public void FrontendSpecDetectsYarnAndResolvesNvmrcNodeVersion()
+    {
+        using var frontend = new TemporaryDirectory();
+        frontend.Write("yarn.lock", "");
+        var missing = Assert.Throws<CliException>(() => LocalStack.PlanFrontendSpec(frontend.Root));
+        Assert.Contains("yarn install", missing.Message);
+
+        frontend.Write("node_modules/@angular/cli/bin/ng.js", "");
+        frontend.Write(".nvmrc", "20.19.0\n");
+
+        using var fakeHome = new TemporaryDirectory();
+        var nodeRel = OperatingSystem.IsWindows()
+            ? ".local/share/fnm/node-versions/v20.19.0/installation/node.exe"
+            : ".local/share/fnm/node-versions/v20.19.0/installation/bin/node";
+        var expectedNode = fakeHome.Write(nodeRel, "");
+
+        var spec = LocalStack.PlanFrontendSpec(frontend.Root, fakeHome.Root, key => key == "PATH" ? "/usr/bin" : null);
+        Assert.Equal(expectedNode, spec.Command[0]);
+        Assert.StartsWith(Path.GetDirectoryName(expectedNode)!, spec.Environment["PATH"]);
+    }
+
+    [Fact]
+    public async Task ParsesLsofFieldOutputAndReportsUnmanagedListenersInStatusAndConflicts()
+    {
+        var listeners = LocalStack.ParseLsofFieldOutput("p12345\ncdotnet\nn127.0.0.1:5001\nn[::1]:5001\np999\ncAuditInbox\nn*:5088\n");
+        Assert.Equal(2, listeners.Length);
+        Assert.Equal(new PortListener(5001, 12345, "dotnet"), listeners[0]);
+        Assert.Equal(new PortListener(5088, 999, "AuditInbox"), listeners[1]);
+
+        using var state = new TemporaryDirectory();
+        var stdout = new StringWriter();
+        var stack = new LocalStack(
+            state.Root,
+            new ProcessRunner(CancellationToken.None),
+            new ConsoleOutput(json: true, stdout, TextWriter.Null),
+            portsInUse: _ => true,
+            portListeners: _ => [new PortListener(5001, 12345, "dotnet")]);
+
+        Assert.Equal(0, await stack.StatusAsync(json: true));
+        Assert.Contains("\"unmanagedListeners\"", stdout.ToString());
+        Assert.Contains("12345", stdout.ToString());
+    }
+
+    [Fact]
+    public void ParsesFrontendAndSeedSchemaSearchOptions()
+    {
+        var start = CliOptions.Parse(["frontend", "../front/aspire-local", "--wait-timeout", "180", "--json"]);
+        Assert.Equal("frontend", start.Command);
+        Assert.True(start.HasTarget);
+        Assert.Equal("../front/aspire-local", start.Target);
+        Assert.Equal(180, start.WaitTimeoutSeconds);
+
+        var stop = CliOptions.Parse(["frontend", "--stop", "--json"]);
+        Assert.True(stop.Has("--stop"));
+        Assert.False(stop.HasTarget);
+
+        Assert.Throws<CliException>(() => CliOptions.Parse(["frontend", "../front", "--stop"]));
+
+        var search = CliOptions.Parse(["seed-schema", "--search", "vital", "--json"]);
+        Assert.Equal(["schema", "--search", "vital", "--json"], DotnetProjects.SeederArguments(search));
+
+        Assert.Throws<CliException>(() => CliOptions.Parse(["seed-schema", "--entity", "Encounter", "--search", "vital"]));
+    }
+
+    [Fact]
+    public async Task UpFailsFastOnOccupiedPortsBeforeRunningDbInitOrBuild()
+    {
+        using var state = new TemporaryDirectory();
+        using var backend = new TemporaryDirectory();
+        using var tooling = new TemporaryDirectory();
+        backend.Write("src/WebApi/appsettings.json", """
+            {
+              "QueueManager": { "queues": [
+                { "Id": "audit-queue", "Configuration": { "QueueUrl": "https://sqs/0/emsmart2-audit-dev" } }
+              ] }
+            }
+            """);
+
+        var output = new ConsoleOutput(json: false, TextWriter.Null, TextWriter.Null);
+        var runner = new ProcessRunner(CancellationToken.None);
+        var stack = new LocalStack(
+            state.Root,
+            runner,
+            output,
+            portsInUse: ports => ports.Contains(5001),
+            portListeners: _ => [new PortListener(5001, 4242, "dotnet")]);
+
+        var postgres = new Postgres(runner);
+        var cache = new MigrationCache(runner, backend.Root, tooling.Root, output);
+        var floci = new Floci(backend.Root, tooling.Root, output);
+        var database = new DatabaseCommands(backend.Root, postgres, cache, floci, output, CancellationToken.None);
+        var projects = new DotnetProjects(runner, tooling.Root, backend.Root, output, CancellationToken.None);
+
+        var ex = await Assert.ThrowsAsync<CliException>(() => stack.UpAsync(
+            CliOptions.Parse(["up", "--db", "fastfail-local", "--detach"]),
+            backend.Root, tooling.Root, local: null, postgres, database, projects, CancellationToken.None));
+
+        Assert.Contains("5001 (pid 4242, dotnet)", ex.Message);
+        Assert.Contains("e2 down only stops stacks started by e2", ex.Message);
+    }
 }

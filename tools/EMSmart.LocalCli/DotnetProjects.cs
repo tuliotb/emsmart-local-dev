@@ -274,9 +274,16 @@ internal sealed class DotnetProjects(ProcessRunner processes, string toolingRoot
             _ => throw new CliException($"Unknown Seeder command '{options.Command}'.")
         };
 
-        if (options.Command == "seed-schema" && options.Value("--entity") is { } entity)
+        if (options.Command == "seed-schema")
         {
-            args.AddRange(["--entity", entity]);
+            if (options.Value("--entity") is { } entity)
+            {
+                args.AddRange(["--entity", entity]);
+            }
+            if (options.Value("--search") is { } search)
+            {
+                args.AddRange(["--search", search]);
+            }
         }
 
         if (options.Command is "seed" or "seed-validate")
@@ -317,41 +324,58 @@ internal sealed class DotnetProjects(ProcessRunner processes, string toolingRoot
         {
             await postgres.RequireRunningAsync();
         }
-        using var seederLock = await LockSeederAsync();
-        if (SeederStale(toolingRoot, backend))
+        var isReadOnlyCommand = options.Command is "seed-schema" or "seed-list" or "seed-validate";
+        FileStream? seederLock = null;
+        try
         {
-            output.Info("Seeder is stale; building (SkipMigrations=true)...");
-            var build = await BuildProjectAsync("seeder", withMigrations: false, noRestore: false);
-            if (!build.Ok)
+            if (!isReadOnlyCommand || SeederStale(toolingRoot, backend))
             {
-                throw new CliException("Seeder build failed:\n" + string.Join(Environment.NewLine, build.Errors));
-            }
-        }
-
-        // Older Seeder builds have no clean --json. Capture their output only for that command.
-        var wrapClean = options.Command == "clean" && options.Json;
-        var result = await processes.RunAsync(["dotnet", "exec", Path.Combine(toolingRoot, SeederDll), .. args],
-            Path.Combine(toolingRoot, "tools", "EMSmart.Seeder"), start =>
-            {
-                ConfigureDotnet(start);
-                start.Environment["EMSEEDER_CONNECTION"] = Postgres.ConnectionString(options.Database);
-                var indexPath = Path.Combine(toolingRoot, SeederSchemaIndex);
-                if (options.Command == "seed-schema" &&
-                    File.GetLastWriteTimeUtc(indexPath) >= File.GetLastWriteTimeUtc(Path.Combine(toolingRoot, SeederDll)))
+                seederLock = await LockSeederAsync();
+                if (SeederStale(toolingRoot, backend))
                 {
-                    start.Environment["EMSEEDER_SCHEMA_INDEX"] = indexPath;
+                    output.Info("Seeder is stale; building (SkipMigrations=true)...");
+                    var build = await BuildProjectAsync("seeder", withMigrations: false, noRestore: false);
+                    if (!build.Ok)
+                    {
+                        throw new CliException("Seeder build failed:\n" + string.Join(Environment.NewLine, build.Errors));
+                    }
                 }
-            }, inherit: !wrapClean);
-        if (wrapClean)
-        {
-            if (!result.Ok)
-            {
-                throw new CliException(result.ErrorOutput.Trim());
+                if (isReadOnlyCommand)
+                {
+                    seederLock.Dispose();
+                    seederLock = null;
+                }
             }
-            output.Info(result.Output.Trim());
-            output.Result(new { ok = true, db = options.Database }, "");
+
+            // Older Seeder builds have no clean --json. Capture their output only for that command.
+            var wrapClean = options.Command == "clean" && options.Json;
+            var result = await processes.RunAsync(["dotnet", "exec", Path.Combine(toolingRoot, SeederDll), .. args],
+                Path.Combine(toolingRoot, "tools", "EMSmart.Seeder"), start =>
+                {
+                    ConfigureDotnet(start);
+                    start.Environment["EMSEEDER_CONNECTION"] = Postgres.ConnectionString(options.Database);
+                    var indexPath = Path.Combine(toolingRoot, SeederSchemaIndex);
+                    if (options.Command == "seed-schema" &&
+                        File.GetLastWriteTimeUtc(indexPath) >= File.GetLastWriteTimeUtc(Path.Combine(toolingRoot, SeederDll)))
+                    {
+                        start.Environment["EMSEEDER_SCHEMA_INDEX"] = indexPath;
+                    }
+                }, inherit: !wrapClean);
+            if (wrapClean)
+            {
+                if (!result.Ok)
+                {
+                    throw new CliException(result.ErrorOutput.Trim());
+                }
+                output.Info(result.Output.Trim());
+                output.Result(new { ok = true, db = options.Database }, "");
+            }
+            return result.ExitCode;
         }
-        return result.ExitCode;
+        finally
+        {
+            seederLock?.Dispose();
+        }
     }
 
     private async Task<FileStream> LockSeederAsync()
