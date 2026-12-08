@@ -3,6 +3,8 @@ using System.Linq.Expressions;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using EMSmartApi.Domain.Entities;
+using EMSmartCommon.Enums;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -281,12 +283,69 @@ public sealed class ModelGraphEngine(SeedContext context)
             }
         }
 
+        if (entity is PatientCoverage coverage)
+        {
+            await PopulateApprovalReadyCoverageAsync(coverage, type, supplied, links, ct);
+        }
+
         ValidateEntry(entry, added: true);
         await EnsureUniqueDefaultsAsync(entry, generated, ct);
         Db.Add(entity);
         await Db.SaveChangesAsync(ct);
         context.Register(entity);
         return entity;
+    }
+
+    // E2's ValidatePatientPayorsForApprovedEncounter requires subscriber demographics on every PatientCoverage
+    // when an encounter is saved in Approved. Fill unset fields from the owning patient while keeping explicit overrides.
+    private async Task PopulateApprovalReadyCoverageAsync(PatientCoverage coverage, IEntityType type,
+        Dictionary<IProperty, object?> supplied, Dictionary<string, object>? links, CancellationToken ct)
+    {
+        var patient = links?.Values.OfType<Patient>().FirstOrDefault(p => p.Id == coverage.PatientId)
+            ?? Db.Set<Patient>().Local.FirstOrDefault(p => p.Id == coverage.PatientId)
+            ?? (coverage.PatientId > 0 ? await Db.Set<Patient>().AsNoTracking().FirstOrDefaultAsync(p => p.Id == coverage.PatientId, ct) : null);
+
+        bool WasSupplied(string propertyName) =>
+            type.FindProperty(propertyName) is { } prop && supplied.ContainsKey(prop);
+
+        if (!WasSupplied(nameof(PatientCoverage.Order)) && coverage.Order <= 0)
+        {
+            var maxOrder = coverage.PatientId > 0
+                ? await Db.Set<PatientCoverage>().AsNoTracking()
+                    .Where(c => c.PatientId == coverage.PatientId)
+                    .Select(c => (int?)c.Order)
+                    .MaxAsync(ct) ?? 0
+                : 0;
+            coverage.Order = maxOrder + 1;
+        }
+        if (!WasSupplied(nameof(PatientCoverage.FirstName)) && string.IsNullOrEmpty(coverage.FirstName))
+        {
+            coverage.FirstName = !string.IsNullOrEmpty(patient?.FirstName) ? patient.FirstName : "Fixture";
+        }
+        if (!WasSupplied(nameof(PatientCoverage.LastName)) && string.IsNullOrEmpty(coverage.LastName))
+        {
+            coverage.LastName = !string.IsNullOrEmpty(patient?.LastName) ? patient.LastName : "Patient";
+        }
+        if (!WasSupplied(nameof(PatientCoverage.Gender)) && coverage.Gender is null)
+        {
+            coverage.Gender = patient?.Gender ?? Gender.Female;
+        }
+        if (!WasSupplied(nameof(PatientCoverage.Address1)) && string.IsNullOrEmpty(coverage.Address1))
+        {
+            coverage.Address1 = !string.IsNullOrEmpty(patient?.ResidenceAddress1) ? patient.ResidenceAddress1 : "100 Main Street";
+        }
+        if (!WasSupplied(nameof(PatientCoverage.City)) && string.IsNullOrEmpty(coverage.City))
+        {
+            coverage.City = !string.IsNullOrEmpty(patient?.ResidenceCity) ? patient.ResidenceCity : "Raleigh";
+        }
+        if (!WasSupplied(nameof(PatientCoverage.State)) && coverage.State is null)
+        {
+            coverage.State = patient?.ResidenceState ?? UsStateCode.NC;
+        }
+        if (!WasSupplied(nameof(PatientCoverage.ZipCode)) && string.IsNullOrEmpty(coverage.ZipCode))
+        {
+            coverage.ZipCode = !string.IsNullOrEmpty(patient?.ResidenceZipCode) ? patient.ResidenceZipCode : "27601";
+        }
     }
 
     private async Task EnsureUniqueDefaultsAsync(EntityEntry entry, HashSet<IProperty> generated, CancellationToken ct)

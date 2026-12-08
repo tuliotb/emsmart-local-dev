@@ -34,6 +34,44 @@ internal static class EntitySchema
         throw UnknownEntity(model.GetEntityTypes().Select(type => new Entry(type.Name, type.ClrType.Name, type.GetTableName(), null)), name);
     }
 
+    public static object Search(string query)
+    {
+        var trimmed = query.Trim();
+        var entries = LoadEntries();
+        var matches = entries
+            .Where(entry =>
+                entry.Entity.Contains(trimmed, StringComparison.OrdinalIgnoreCase) ||
+                (entry.Table is not null && entry.Table.Contains(trimmed, StringComparison.OrdinalIgnoreCase)))
+            .OrderByDescending(entry =>
+                string.Equals(entry.Entity, trimmed, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(entry.Table, trimmed, StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(entry =>
+                entry.Entity.StartsWith(trimmed, StringComparison.OrdinalIgnoreCase) ||
+                (entry.Table is not null && entry.Table.StartsWith(trimmed, StringComparison.OrdinalIgnoreCase)))
+            .ThenBy(entry => entry.Entity, StringComparer.Ordinal)
+            .Select(entry => new { entity = entry.Entity, table = entry.Table })
+            .ToArray();
+        return new { query = trimmed, count = matches.Length, entities = matches };
+    }
+
+    private static Entry[] LoadEntries()
+    {
+        var indexPath = Environment.GetEnvironmentVariable("EMSEEDER_SCHEMA_INDEX");
+        if (File.Exists(indexPath))
+        {
+            using var stream = File.OpenRead(indexPath!);
+            using var index = JsonDocument.Parse(stream);
+            return index.RootElement.EnumerateArray().Select(element => new Entry(
+                element.GetProperty("modelName").GetString()!, element.GetProperty("entity").GetString()!,
+                element.GetProperty("table").GetString(), element.GetProperty("schema").Clone())).ToArray();
+        }
+
+        var (provider, db) = DbContextFactory.Create("Host=localhost;Database=schema-only");
+        using var services = provider;
+        return db.Model.GetEntityTypes().Select(type =>
+            new Entry(type.Name, type.ClrType.Name, type.GetTableName(), null)).ToArray();
+    }
+
     public static object BuildIndex()
     {
         var (provider, db) = DbContextFactory.Create("Host=localhost;Database=schema-only");

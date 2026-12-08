@@ -599,6 +599,59 @@ public sealed class SpecRunnerTests(PostgresFixture postgres)
         });
     }
 
+    [Fact]
+    public async Task GenericPatientCoverageFillsApprovalReadySubscriberDefaultsAndRespectsExplicitOverrides()
+    {
+        const string spec = """
+            {
+              "key": "rn-cov-ok",
+              "provider": "Coverage Test EMS",
+              "encounters": [
+                { "key": "e1", "status": "Approved", "payor": "MEDICARE" }
+              ],
+              "entities": [
+                {
+                  "key": "c1",
+                  "type": "PatientCoverage",
+                  "linkTo": { "PatientId": "e1.patient", "PayorId": "e1.payor" },
+                  "values": { "policyNumber": "MEM-1001" }
+                },
+                {
+                  "key": "c2",
+                  "type": "PatientCoverage",
+                  "linkTo": { "PatientId": "e1.patient", "PayorId": "e1.payor" },
+                  "values": { "policyNumber": "MEM-1002", "firstName": null }
+                }
+              ]
+            }
+            """;
+
+        var report = await postgres.RunAsync(spec);
+
+        Assert.True(report.Succeeded, report.Error?.ToString());
+        await postgres.QueryAsync(async db =>
+        {
+            var encounter = await db.Encounters.Include(row => row.Patient).ThenInclude(p => p!.PatientCoverages)
+                .SingleAsync(row => row.LegacyAccountId == "SEED-SPEC-rn-cov-ok:e1");
+            var patient = encounter.Patient!;
+            var c1 = patient.PatientCoverages!.Single(c => c.PolicyNumber == "MEM-1001");
+            Assert.Equal(1, c1.Order);
+            Assert.Equal(patient.FirstName, c1.FirstName);
+            Assert.Equal(patient.LastName, c1.LastName);
+            Assert.Equal(patient.Gender, c1.Gender);
+            Assert.Equal(patient.ResidenceAddress1, c1.Address1);
+            Assert.Equal(patient.ResidenceCity, c1.City);
+            Assert.Equal(patient.ResidenceState, c1.State);
+            Assert.Equal(patient.ResidenceZipCode, c1.ZipCode);
+
+            var c2 = patient.PatientCoverages!.Single(c => c.PolicyNumber == "MEM-1002");
+            Assert.Equal(2, c2.Order);
+            Assert.Null(c2.FirstName);
+            Assert.Equal(patient.LastName, c2.LastName);
+            return 0;
+        });
+    }
+
     private Task<int[]> OwnedEncounterIdsAsync(string prefix) => postgres.QueryAsync(db => db.Encounters
         .Where(row => row.LegacyAccountId == prefix || row.LegacyAccountId!.StartsWith(prefix + ":"))
         .Select(row => row.Id).ToArrayAsync());

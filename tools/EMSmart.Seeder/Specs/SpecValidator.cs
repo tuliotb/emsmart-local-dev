@@ -42,7 +42,8 @@ public static class SpecValidator
         }
         catch (JsonException ex)
         {
-            throw Error(ex.Path ?? "spec", ex.Message);
+            throw Error(ex.Path ?? "spec", ex.Message,
+                hint: "Check field names and JSON types with 'e2 seed-schema --json' (or 'e2 seed-schema --entity <Name> --json' for entity columns).");
         }
 
         ValidateKey(spec.Key, "key");
@@ -364,9 +365,10 @@ public static class SpecValidator
     {
         key = "Required. ASCII letters, digits, hyphens and underscores. LegacyAccountId starts with SEED-SPEC-{key} and fits 32 characters.",
         description = "Optional. Shown by list for built-in scenarios.",
-        provider = new[] { "name", "state", "npi", "ein", "alias", "properties (mapped Provider columns, e.g. isAcceptingMileageOnlyCharges)" },
-        payor = new[] { "name", "alias", "state", "properties (mapped Payor columns, e.g. isFractionalMileageAccepted)" },
+        provider = new[] { "string name shorthand OR object: name", "state", "npi", "ein", "alias", "properties (mapped Provider columns, e.g. isAcceptingMileageOnlyCharges)" },
+        payor = new[] { "string name shorthand OR object: name", "alias", "state", "properties (mapped Payor columns, e.g. isFractionalMileageAccepted)" },
         patient = new[] { "firstName", "lastName", "dateOfBirth", "age", "gender", "state", "ssn" },
+        discovery = "Use 'e2 seed-schema --search <text> --json' to find EF entity and Postgres table names, and 'e2 seed-schema --entity <Name> --json' for columns, enums, and foreign keys.",
         encounters = new
         {
             fields = new[] { "key", "levelOfService", "status", "responseType", "track", "step", "dateOfService", "encounterNumber", "mileage", "chiefComplaint", "provider", "payor", "payors (ordered: primary first)", "patient" },

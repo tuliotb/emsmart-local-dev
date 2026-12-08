@@ -55,7 +55,11 @@ public static class Program
                 case "list":
                     return List(command, output);
                 case "schema":
-                    var schema = command.Entity is { } entity ? EntitySchema.Describe(entity) : SpecValidator.Schema();
+                    var schema = command.Entity is { } entity
+                        ? EntitySchema.Describe(entity)
+                        : command.Search is { } search
+                            ? EntitySchema.Search(search)
+                            : SpecValidator.Schema();
                     output.WriteLine(JsonSerializer.Serialize(schema, new JsonSerializerOptions(_jsonOptions) { WriteIndented = !command.Json }));
                     return 0;
                 case "schema-index":

@@ -148,4 +148,46 @@ public sealed class SpecValidatorTests
             """{"key":"props","payor":{"properties":{"isFractionalMileageAccepted":"maybe"}},"encounters":[{}]}""", engine));
         Assert.Equal("Payor", wrongType.Error.Entity);
     }
+
+    [Fact]
+    public void AcceptsStringShorthandForProviderAndPayorAndRejectsUnknownFieldsWithHint()
+    {
+        var spec = SpecValidator.Parse("""
+            {
+              "key": "shorthand",
+              "provider": "Alpha EMS",
+              "payor": "MEDICARE",
+              "encounters": [
+                {
+                  "key": "e1",
+                  "provider": "Beta EMS",
+                  "payors": ["MEDICAID", { "name": "BLUE CROSS COMMERCIAL", "state": "NC" }],
+                  "charges": [{ "hcpcs": "A0429" }],
+                  "credits": [{ "amount": 50.00, "payor": "MEDICARE" }]
+                }
+              ]
+            }
+            """);
+
+        Assert.Equal("Alpha EMS", spec.Provider!.Name);
+        Assert.Equal("MEDICARE", spec.Payor!.Name);
+        Assert.Equal("Beta EMS", spec.Encounters[0].Provider!.Name);
+        Assert.Equal(["MEDICAID", "BLUE CROSS COMMERCIAL"], spec.Encounters[0].Payors.Select(p => p.Name).ToArray());
+        Assert.Equal("MEDICARE", spec.Encounters[0].Credits[0].Payor!.Name);
+
+        var invalid = Assert.Throws<SeedValidationException>(() => SpecValidator.Parse(
+            """{"key":"shorthand","payor":{"unknownField":"x"},"encounters":[{}]}"""));
+        Assert.Equal("invalid_spec", invalid.Error.Code);
+        Assert.False(string.IsNullOrWhiteSpace(invalid.Error.Hint));
+    }
+
+    [Fact]
+    public void SchemaSearchFindsEntitiesByClrNameOrTableName()
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(EntitySchema.Search("vital"));
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        var entities = doc.RootElement.GetProperty("entities").EnumerateArray()
+            .Select(item => item.GetProperty("entity").GetString()).ToArray();
+        Assert.Contains("EncounterVitalSign", entities);
+    }
 }

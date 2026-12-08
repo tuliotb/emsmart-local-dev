@@ -13,6 +13,7 @@ internal sealed record CliCommand(string Verb)
     public string? SpecPath { get; init; }
     public string? Scenario { get; init; }
     public string? Entity { get; init; }
+    public string? Search { get; init; }
     public SeedRunMode Mode { get; init; } = SeedRunMode.Upsert;
     public int Seed { get; init; } = 12345;
 }
@@ -42,7 +43,7 @@ internal static class CliParser
     {
         ["list"] = ["--json"],
         ["schema-index"] = ["--json"],
-        ["schema"] = ["--entity", "--json"],
+        ["schema"] = ["--entity", "--search", "--json"],
         ["validate"] = [.. _sources, "--json"],
         ["run"] = [.. _sources, "--mode", "--seed", "--dry-run", "--json", "--yes", Connection],
         ["clean"] = ["--yes", Connection]
@@ -100,6 +101,10 @@ internal static class CliParser
         {
             return CliParseResult.Failed($"'{verb}' requires exactly one of --scenario <name>, --spec <json>, or --spec-file <path>.");
         }
+        if (verb == "schema" && values.ContainsKey("--entity") && values.ContainsKey("--search"))
+        {
+            return CliParseResult.Failed("Pass either --entity or --search to schema, not both.");
+        }
 
         var mode = values.GetValueOrDefault("--mode") ?? "upsert";
         if (!Enum.TryParse<SeedRunMode>(mode.Replace("-", ""), ignoreCase: true, out var parsedMode) || !Enum.IsDefined(parsedMode))
@@ -122,6 +127,7 @@ internal static class CliParser
             SpecPath = values.GetValueOrDefault("--spec-file"),
             Scenario = values.GetValueOrDefault("--scenario"),
             Entity = values.GetValueOrDefault("--entity"),
+            Search = values.GetValueOrDefault("--search"),
             Mode = parsedMode,
             Seed = seed
         });
@@ -134,7 +140,7 @@ internal static class CliParser
 
             Usage:
               list [--json]                                   Built-in scenarios (scenarios/*.json)
-              schema [--entity <Name>] [--json]               Spec fields, or one EF entity's columns and keys
+              schema [--entity <Name> | --search <text>] [--json]  Spec fields, entity search, or one EF entity's columns and keys
               schema-index --json                             Every EF entity's schema, for e2 seed-schema
               validate (--scenario <name> | --spec <json> | --spec-file <path>) [--json]
               run (--scenario <name> | --spec <json> | --spec-file <path>) [options] [connection-string]
