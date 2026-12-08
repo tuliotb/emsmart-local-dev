@@ -139,7 +139,10 @@ internal static class Program
                 Postgres.RequireLocalScratchDatabase(options.Database);
             }
 
-            var backend = ResolveBackend(toolingRoot, options.Value("--backend"), local?.Backend);
+            var runningBackend = options.Command is "seed" or "seed-list" or "seed-schema" or "seed-validate" or "clean" or "build"
+                ? LocalStack.TryReadRunningState(LocalStack.StateDirectory())?.Backend
+                : null;
+            var backend = ResolveBackend(toolingRoot, options.Value("--backend"), local?.Backend, runningBackend: runningBackend);
 
             var postgres = new Postgres(processes);
             var projects = new DotnetProjects(processes, toolingRoot, backend, output, cancellationToken);
@@ -199,7 +202,8 @@ internal static class Program
         return null;
     }
 
-    internal static string ResolveBackend(string toolingRoot, string? explicitBackend, string? configuredBackend, string? currentDirectory = null)
+    internal static string ResolveBackend(string toolingRoot, string? explicitBackend, string? configuredBackend,
+        string? currentDirectory = null, string? runningBackend = null)
     {
         if (explicitBackend is not null)
         {
@@ -214,6 +218,12 @@ internal static class Program
         if (FindBackendInAncestors(currentDirectory ?? Directory.GetCurrentDirectory()) is { } cwdBackend)
         {
             return cwdBackend;
+        }
+
+        if (!string.IsNullOrWhiteSpace(runningBackend) &&
+            File.Exists(Path.Combine(runningBackend, DotnetProjects.BuildTargets["api"])))
+        {
+            return Path.GetFullPath(runningBackend);
         }
 
         string[] candidates = !string.IsNullOrWhiteSpace(configuredBackend)

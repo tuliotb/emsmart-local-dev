@@ -262,21 +262,7 @@ internal sealed class DotnetProjects(ProcessRunner processes, string toolingRoot
         return ok ? 0 : 1;
     }
 
-    internal static string ResolveRecipe(string toolingRoot, string value)
-    {
-        if (File.Exists(value))
-        {
-            return Path.GetFullPath(value);
-        }
-        var recipes = Path.Combine(toolingRoot, "tools", "EMSmart.Seeder", "Recipes");
-        var filename = Path.GetFileNameWithoutExtension(value) + ".json";
-        var match = Directory.Exists(recipes) ? Directory.EnumerateFiles(recipes, "*.json", SearchOption.AllDirectories)
-            .Where(path => string.Equals(Path.GetFileName(path), filename, StringComparison.OrdinalIgnoreCase))
-            .Order(StringComparer.Ordinal).FirstOrDefault() : null;
-        return match ?? throw new CliException($"Unknown recipe '{value}'. List scenarios with: {Program.Launcher} seed-list");
-    }
-
-    internal static string[] SeederArguments(CliOptions options, string toolingRoot)
+    internal static string[] SeederArguments(CliOptions options)
     {
         List<string> args = options.Command switch
         {
@@ -298,17 +284,12 @@ internal sealed class DotnetProjects(ProcessRunner processes, string toolingRoot
             var sources = CliOptions.SeedSources.Where(flag => !string.IsNullOrWhiteSpace(options.Value(flag))).ToArray();
             if (sources.Length != 1)
             {
-                throw new CliException($"Pass exactly one of --spec, --spec-file, --recipe{(options.Command == "seed" ? " or --scenario" : "")}.");
+                throw new CliException("Pass exactly one of --spec, --spec-file or --scenario.");
             }
             var source = sources[0];
             var value = options.Value(source)!;
             args.Add(source);
-            args.Add(source switch
-            {
-                "--recipe" => ResolveRecipe(toolingRoot, value),
-                "--spec-file" => Path.GetFullPath(value),
-                _ => value
-            });
+            args.Add(source == "--spec-file" ? Path.GetFullPath(value) : value);
         }
         if (options.Command == "seed")
         {
@@ -331,7 +312,7 @@ internal sealed class DotnetProjects(ProcessRunner processes, string toolingRoot
 
     public async Task<int> SeedAsync(CliOptions options, Postgres postgres)
     {
-        var args = SeederArguments(options, toolingRoot);
+        var args = SeederArguments(options);
         if (options.Command is "seed" or "clean")
         {
             await postgres.RequireRunningAsync();

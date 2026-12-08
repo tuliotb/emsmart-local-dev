@@ -1,6 +1,6 @@
 # EMSmart local development
 
-Standalone .NET 8 local dev tooling for EMSmart2.0 (E2). Put `development/e2` on `PATH` (for example `ln -s "$PWD/development/e2" ~/.local/bin/e2`) to run `e2` from any E2 worktree, or run `./development/e2` (`.\development\e2.cmd` on Windows) from the tooling root. Backend resolution order: `--backend <path>`, current E2 worktree (`$PWD`), then `dev.local.json`.
+Standalone .NET 8 local dev tooling for EMSmart2.0 (E2). Put `development/e2` on `PATH` (for example `ln -s "$PWD/development/e2" ~/.local/bin/e2`) to run `e2` from any E2 worktree, or run `./development/e2` (`.\development\e2.cmd` on Windows) from the tooling root. Backend resolution order: `--backend <path>`, current E2 worktree (`$PWD`), running stack's backend (for `seed*`/`clean`/`build`/`worker`), then `dev.local.json`.
 
 ## Safety
 
@@ -16,8 +16,8 @@ Replace `<db>` and `<Name>` before running commands.
 | Command | Use |
 | --- | --- |
 | `e2 up --db <db> [--worker-queue <queue-id>] [--with-billing-rules] [--feature <name>=<true\|false>] [--env <KEY>=<VALUE>] [--frontend <path>] [--full] [--no-audit] --detach --json` | Auto-start Docker containers, auto-init missing scratch DB (first run per migration set builds a cached migration bundle and can take ~2-3m; stderr reports each phase), pre-build targets (`--no-build` to skip), start `api` + `audit-inbox` (and optional services), and wait for readiness. |
-| `e2 seed-schema [--entity <Name>] --json` | Inspect EF fields (`PascalCase`), relations, and enum values before writing a fixture. |
-| `e2 seed --db <db> --spec-file fixture.json --json` | Seed a declarative `camelCase` fixture (`key` <= 22 chars; with encounters, `SEED-SPEC-<key>:<encounterKey>` <= 32 chars total so `key` + `encounterKey` <= 21; encounters support `status`, ordered `payors`, `charges` with optional `key`/`status`, and `credits` with `chargeKey`/`denialCodes`) or `--scenario basic\|realistic-population`. Note: `basic` seeds lookup tables, track-step links, and payors, not providers or patients. Check `succeeded`, `persisted`, `entities.*`, and `entities.createdIds` in the JSON report. |
+| `e2 seed-schema [--entity <Name>] --json` | Inspect EF fields (`PascalCase`), SQL column names (`snake_case`), relations, and enum values before writing a fixture or query. |
+| `e2 seed --db <db> --spec-file fixture.json --json` | Seed a declarative `camelCase` fixture (`key` <= 22 chars; with encounters, `SEED-SPEC-<key>:<encounterKey>` <= 32 chars total so `key` + `encounterKey` <= 21; encounters support `status`, ordered `payors`, `charges` with optional `key`/`status`, and `credits` with `chargeKey`/`denialCodes`) or a checked-in scenario with `--scenario <name>` (`e2 seed-list` shows them: `basic`, `dev-default`, `billing-workflow`, `mileage-reconciliation`). Every run first ensures baseline lookups (levels of service, track and steps, payor types, payors, HCPCS codes, diagnoses). `provider` and `payor` accept `properties` with EF field overrides. Check `succeeded`, `persisted`, `entities.*`, and `entities.createdIds` in the JSON report. |
 | `e2 status [--json]` | Show live service PIDs, health, URLs, active env overrides, worker queue, and log paths. |
 | `e2 worker <queue-id> [--no-build] [--json]` / `e2 worker --list` | Pre-build `worker` (`--no-build` to skip) and live-switch `worker-app` to another SQS queue without restarting `api`, or list valid queue IDs. |
 | `e2 logs [--service api\|worker-app\|all] [--trace-id <id>] [--grep <text>] [-i\|--ignore-case] [--exclude <text>] [--level <lvl>] [--db <db>] [--all-sessions] [--console] [--json]` | Inspect structured, deduplicated Loki logs (auto-scoped to the active stack's DB and start time; reports `truncated`), or pass `--console` to tail local process stdout/stderr (available live and after `e2 down`). |
@@ -33,7 +33,7 @@ Replace `<db>` and `<Name>` before running commands.
 
 ## E2 API, feature flags, and observability notes
 
-- **API & schema casing:** Call `http://127.0.0.1:5001/v1/...` without a bearer token (`/_health/ready` for readiness). E2 HTTP JSON uses `snake_case`, Seeder `--spec` JSON uses `camelCase`, and `e2 seed-schema` reports `PascalCase` EF property names. Inspect tables/columns with `e2 seed-schema` or `information_schema.columns` via `e2 sql` instead of guessing column names.
+- **API & schema casing:** Call `http://127.0.0.1:5001/v1/...` without a bearer token (`/_health/ready` for readiness; live OpenAPI spec is at `http://127.0.0.1:5001/v1/swagger/specification.json`, also reported as `swaggerUrl` by `e2 up` / `e2 status`). E2 HTTP JSON uses `snake_case`, Seeder `--spec` JSON uses `camelCase`, and `e2 seed-schema` reports both EF `PascalCase` names and Postgres `snake_case` `column` names. Note for `PUT /v1/encounters`: `GET /v1/encounters/{id}` returns `financial.ledger` and 3-decimal mileage (`12.700`), while `PUT /v1/encounters` expects `financial.charges` mapped from Charge rows and 1-decimal mileage (never send `financial: null`).
 - **SQL writes:** `e2 sql` is read-only. If a test genuinely needs a direct write on a scratch DB (never `emsmart-local`), run `docker exec local-development-db-1 psql -U postgres -d <db> -c "..."`.
 - **Feature flags:** `e2 up` strips inherited `__` environment variables and sets `FeatureManagement__Enabled=false` by default (reading `FeatureFlags:<name>` from configuration). Pass repeatable `--feature <name>=<true|false>` (sets `FeatureFlags__<name>` on `api`, `worker-app`, and `billing-rules-worker`) or `--env <KEY>=<VALUE>` (for example `--env FeatureManagement__Enabled=true`) to `e2 up`. To flip a flag without restarting, edit `FeatureFlags` in `src/WebApi/appsettings.Development.json` and, if `worker-app` is running, `src/WorkerApp/appsettings.Development.json` (each process reads its own file and hot-reloads unless overridden by an env var), then revert before finishing.
 - **Logs vs traces:** E2 does not log successful HTTP requests or MediatR commands at `Information`. Use `e2 traces` for successful HTTP/SQL evidence and `e2 logs` for warnings, errors, exceptions, and startup diagnostics.
@@ -43,9 +43,9 @@ Replace `<db>` and `<Name>` before running commands.
 - `development/e2` and `development/e2.cmd` launch `tools/EMSmart.LocalCli` (.NET 8).
 - `development/local-development` contains the Docker Compose stack (Postgres, Redis, Floci, Grafana/Loki/Tempo + provisioned dashboards) and Floci secrets.
 - `development/audit-inbox` (.NET 8) consumes Floci `audit-queue` and serves the local Audit Inbox UI at `http://127.0.0.1:5088`.
-- `tools/EMSmart.Seeder` (.NET 8) contains declarative `SpecScenario` fixtures, `basic` and `realistic-population` scenarios, and curated reference data.
+- `tools/EMSmart.Seeder` (.NET 8) seeds declarative JSON specs through an EF-model-driven engine; checked-in scenarios live in `tools/EMSmart.Seeder/scenarios/*.json`.
 
-Run these checks with the .NET 8 SDK (Seeder export tests also need Python 3):
+Run these checks with the .NET 8 SDK (the Seeder tests also need Docker):
 
 ```sh
 dotnet test tests/LocalCli.UnitTests/LocalCli.UnitTests.csproj

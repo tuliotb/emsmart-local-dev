@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.VisualBasic.FileIO;
 
 namespace EMSmart.LocalCli;
@@ -18,11 +19,16 @@ internal static class SqlCommand
             throw new CliException("sql requires exactly one of --query or --file.");
         }
 
-        var (statement, useJson) = PrepareQuery(query ?? await File.ReadAllTextAsync(file!, cancellationToken), limit);
+        var rawSql = query ?? await File.ReadAllTextAsync(file!, cancellationToken);
+        var (statement, useJson) = PrepareQuery(rawSql, limit);
         var result = await processes.RunAsync(BuildArguments(db, statement, useJson), timeoutSeconds: 45);
         if (!result.Ok)
         {
-            throw new CliException($"Read-only SQL failed ({db}): {result.ErrorOutput.Trim()}");
+            var error = result.ErrorOutput.Trim();
+            var hint = await TryBuildSchemaHintAsync(db, rawSql, error, processes);
+            throw new CliException(hint is null
+                ? $"Read-only SQL failed ({db}): {error}"
+                : $"Read-only SQL failed ({db}): {error}\n{hint}");
         }
 
         var rows = useJson
@@ -267,6 +273,112 @@ internal static class SqlCommand
             rows.Add(JsonSerializer.SerializeToElement(row));
         }
         return [.. rows];
+    }
+
+    internal static string[] ExtractTableNames(string sql)
+    {
+        return Regex.Matches(sql, @"\b(?:FROM|JOIN)\s+(?:""?public""?\.)?""?([a-zA-Z_][a-zA-Z0-9_]*)""?", RegexOptions.IgnoreCase)
+            .Select(match => match.Groups[1].Value.ToLowerInvariant())
+            .Where(name => name is not ("select" or "lateral" or "unnest" or "generate_series" or "_query" or "_row"))
+            .Distinct(StringComparer.Ordinal)
+            .Take(3)
+            .ToArray();
+    }
+
+    private static async Task<string?> TryBuildSchemaHintAsync(string db, string rawSql, string error, ProcessRunner processes)
+    {
+        try
+        {
+            if (Regex.IsMatch(error, @"column\s+""?[^""\s]+""?\s+does not exist", RegexOptions.IgnoreCase))
+            {
+                var tables = ExtractTableNames(rawSql);
+                if (tables.Length == 0)
+                {
+                    return null;
+                }
+                var inList = string.Join(", ", tables.Select(table => $"'{table}'"));
+                var sql = $"""
+                    SELECT coalesce(pg_catalog.json_agg(t), '[]'::json)
+                    FROM (
+                        SELECT table_name, string_agg(column_name, ', ' ORDER BY ordinal_position) AS columns
+                        FROM information_schema.columns
+                        WHERE table_schema = 'public' AND table_name IN ({inList})
+                        GROUP BY table_name
+                        ORDER BY table_name
+                    ) t;
+                    """;
+                var lookup = await processes.RunAsync(BuildArguments(db, sql, useJson: true), timeoutSeconds: 5);
+                if (!lookup.Ok)
+                {
+                    return null;
+                }
+                var rows = ParseJsonRows(lookup.Stdout);
+                if (rows.Length == 0)
+                {
+                    return null;
+                }
+                return string.Join(Environment.NewLine, rows.Select(row =>
+                    $"Hint: columns on {row.GetProperty("table_name").GetString()}: {row.GetProperty("columns").GetString()}"));
+            }
+
+            var relationMatch = Regex.Match(error, @"relation\s+""(?:public\.)?([^""]+)""\s+does not exist", RegexOptions.IgnoreCase);
+            if (relationMatch.Success)
+            {
+                var missing = relationMatch.Groups[1].Value.ToLowerInvariant();
+                const string sql = """
+                    SELECT coalesce(pg_catalog.json_agg(table_name ORDER BY table_name), '[]'::json)
+                    FROM information_schema.tables
+                    WHERE table_schema = 'public';
+                    """;
+                var lookup = await processes.RunAsync(BuildArguments(db, sql, useJson: true), timeoutSeconds: 5);
+                if (!lookup.Ok)
+                {
+                    return null;
+                }
+                var allTables = ParseJsonRows(lookup.Stdout)
+                    .Select(element => element.GetString())
+                    .OfType<string>()
+                    .ToArray();
+                if (allTables.Length == 0)
+                {
+                    return null;
+                }
+                var closest = ClosestMatches(missing, allTables, 5);
+                return closest.Length > 0 ? $"Hint: closest tables: {string.Join(", ", closest)}" : null;
+            }
+        }
+        catch
+        {
+            // Never mask the original Postgres error if the hint lookup fails.
+        }
+        return null;
+    }
+
+    internal static string[] ClosestMatches(string target, IEnumerable<string> candidates, int max)
+    {
+        return candidates
+            .OrderBy(candidate => candidate.Contains(target, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+            .ThenBy(candidate => Levenshtein(target, candidate))
+            .ThenBy(candidate => candidate, StringComparer.Ordinal)
+            .Take(max)
+            .ToArray();
+    }
+
+    private static int Levenshtein(string left, string right)
+    {
+        var previous = Enumerable.Range(0, right.Length + 1).ToArray();
+        var current = new int[previous.Length];
+        for (var i = 0; i < left.Length; i++)
+        {
+            current[0] = i + 1;
+            for (var j = 0; j < right.Length; j++)
+            {
+                var replace = previous[j] + (left[i] == right[j] ? 0 : 1);
+                current[j + 1] = Math.Min(replace, Math.Min(current[j], previous[j + 1]) + 1);
+            }
+            (current, previous) = (previous, current);
+        }
+        return previous[^1];
     }
 
     private static string FormatRows(JsonElement[] rows, bool truncated)

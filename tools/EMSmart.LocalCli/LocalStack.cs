@@ -305,6 +305,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         {
             ok = true,
             url = api.Url,
+            swaggerUrl = $"{api.Url}/v1/swagger/specification.json",
             auditUrl = audit?.Url,
             db,
             backend = Path.GetFullPath(backend),
@@ -488,7 +489,10 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         }
 
         var running = state.Services.Any(s => IsProcessAlive(s.Pid));
-        output.Result(new { ok = true, running, db = state.Db, backend = state.Backend, startedAt = state.StartedAt, envOverrides = state.EnvOverrides, services = items },
+        var swaggerUrl = state.Services.FirstOrDefault(s => s.Name == "api")?.Url is { } apiUrl
+            ? $"{apiUrl}/v1/swagger/specification.json"
+            : null;
+        output.Result(new { ok = true, running, db = state.Db, backend = state.Backend, swaggerUrl, startedAt = state.StartedAt, envOverrides = state.EnvOverrides, services = items },
             string.Join(Environment.NewLine, lines));
         return 0;
     }

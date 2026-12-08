@@ -6,11 +6,11 @@ internal sealed class CliOptions
 {
     private static readonly string[] _commonOptions = ["--backend", "--db", "--json"];
     private static readonly string[] _valueOptions =
-        ["--backend", "--db", "--spec", "--spec-file", "--recipe", "--scenario", "--mode", "--seed", "--frontend", "--entity",
+        ["--backend", "--db", "--spec", "--spec-file", "--scenario", "--mode", "--seed", "--frontend", "--entity",
             "--only", "--worker-queue", "--wait-timeout", "--service", "--since", "--grep", "--exclude", "--level", "--limit",
             "--query", "--file", "--trace-id", "--min-ms", "--id", "--action", "--field", "--search", "--feature", "--env"];
     private static readonly HashSet<string> _multiValueOptions = new(["--feature", "--env"], StringComparer.Ordinal);
-    internal static readonly string[] SeedSources = ["--spec", "--spec-file", "--recipe", "--scenario"];
+    internal static readonly string[] SeedSources = ["--spec", "--spec-file", "--scenario"];
     private static readonly Dictionary<string, string[]> _commandOptions = new(StringComparer.Ordinal)
     {
         ["doctor"] = [],
@@ -22,7 +22,7 @@ internal sealed class CliOptions
         ["seed"] = [.. SeedSources, "--mode", "--seed", "--dry-run", "--yes"],
         ["seed-schema"] = ["--entity"],
         ["seed-list"] = [],
-        ["seed-validate"] = ["--spec", "--spec-file", "--recipe"],
+        ["seed-validate"] = SeedSources,
         ["clean"] = ["--yes"],
         ["up"] = ["--frontend", "--full", "--with-billing-rules", "--no-billing-rules", "--no-audit", "--with-migrations", "--no-build", "--only", "--worker-queue", "--no-frontend", "--detach", "--wait-timeout", "--feature", "--env"],
         ["down"] = ["--drop-db"],
@@ -237,10 +237,10 @@ internal sealed class CliOptions
             "prune [--dry-run]" + common,
             "migrate [--skip-br] [--force-rebuild] [--adopt]" + common,
             "build [api|worker|br|audit|seeder|all] [--with-migrations] [--no-restore]" + common,
-            "seed (--spec <json> | --spec-file <path> | --recipe <name-or-path> | --scenario <name>) [--mode upsert|append|reset-scenario] [--seed N] [--dry-run] [--yes]" + common,
+            "seed (--spec <json> | --spec-file <path> | --scenario <name>) [--mode upsert|append|reset-scenario] [--seed N] [--dry-run] [--yes]" + common,
             "seed-schema [--entity <Name>]" + common,
             "seed-list" + common,
-            "seed-validate (--spec <json> | --spec-file <path> | --recipe <name-or-path>)" + common,
+            "seed-validate (--spec <json> | --spec-file <path> | --scenario <name>)" + common,
             "clean --yes" + common,
             "up [--worker-queue <queue-id>] [--with-billing-rules] [--frontend <path>] [--full] [--no-audit] [--feature <name>=<true|false>] [--env <KEY>=<VALUE>] [--with-migrations] [--no-build] [--detach] [--wait-timeout <seconds>]" + common,
             "down [--drop-db]" + common,

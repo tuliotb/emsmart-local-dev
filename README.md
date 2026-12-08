@@ -35,6 +35,7 @@ e2 up --db my-fixtures-local
 e2 up --db my-fixtures-local --worker-queue encounter-import-queue --detach
 e2 seed-schema --entity Encounter --json
 e2 seed --db my-fixtures-local --spec-file fixture.json --json
+e2 seed --db my-fixtures-local --scenario dev-default --json
 curl --max-time 30 http://127.0.0.1:5001/_health/ready
 e2 status
 e2 worker encounter-advancement-queue
@@ -53,6 +54,6 @@ Inspect local evidence from the CLI:
 - `e2 audit --status` and `e2 audit --entity "Provider Profile" --id <id>` for captured Audit Inbox records.
 - Add `--json` to any command for structured output.
 
-See the [Seeder guide](tools/EMSmart.Seeder/README.md) for declarative fixture examples and the [Audit Inbox guide](development/audit-inbox/README.md) for local audit capture details.
+See the [Seeder guide](tools/EMSmart.Seeder/README.md) for declarative fixture examples and the checked-in scenarios (`e2 seed-list`) and the [Audit Inbox guide](development/audit-inbox/README.md) for local audit capture details.
 
 Point AI agents at [AGENTS.md](AGENTS.md) or [CLAUDE.md](CLAUDE.md) (and the [local-development skill](.agents/skills/local-development/SKILL.md)), and give them the scratch database name they may use. Keep `dev.local.json` local.

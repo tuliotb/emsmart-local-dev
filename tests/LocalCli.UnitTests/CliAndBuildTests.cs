@@ -160,6 +160,9 @@ public class CliAndBuildTests
         directory.Write("src/Infrastructure/Persistence/Migrations/1_Init.cs", "");
         directory.Write("src/Domain/obj/Entity.g.cs", "");
         Assert.False(DotnetProjects.SeederStale(directory.Root, directory.Root));
+        // The Seeder reads scenarios/*.json from the source folder, so a new scenario needs no rebuild.
+        directory.Write("tools/EMSmart.Seeder/scenarios/new-scenario.json", """{"key":"new"}""");
+        Assert.False(DotnetProjects.SeederStale(directory.Root, directory.Root));
         File.SetLastWriteTimeUtc(source, DateTime.UtcNow);
         Assert.True(DotnetProjects.SeederStale(directory.Root, directory.Root));
     }
@@ -199,7 +202,7 @@ public class CliAndBuildTests
     public void SeedSchemaPassesEntityNameThrough()
     {
         var options = CliOptions.Parse(["seed-schema", "--entity", "ApprovalRuleCheck", "--json"]);
-        Assert.Equal(["schema", "--entity", "ApprovalRuleCheck", "--json"], DotnetProjects.SeederArguments(options, "."));
+        Assert.Equal(["schema", "--entity", "ApprovalRuleCheck", "--json"], DotnetProjects.SeederArguments(options));
     }
 
     [Fact]
@@ -220,7 +223,7 @@ public class CliAndBuildTests
     {
         var options = CliOptions.Parse(["seed", "--db", "lab", "--spec", "{\"key\": \"space here\"}", "--json", "--dry-run"]);
         Assert.Equal(["run", "--spec", "{\"key\": \"space here\"}", "--dry-run", "--json"],
-            DotnetProjects.SeederArguments(options, "."));
+            DotnetProjects.SeederArguments(options));
     }
 
     [Fact]
@@ -228,14 +231,14 @@ public class CliAndBuildTests
     {
         var options = CliOptions.Parse(["seed", "--scenario", "basic", "--mode", "append", "--seed", "-7", "--yes"]);
         Assert.Equal(["run", "--scenario", "basic", "--mode", "append", "--seed", "-7", "--yes"],
-            DotnetProjects.SeederArguments(options, "."));
+            DotnetProjects.SeederArguments(options));
     }
 
     [Fact]
     public void SeedRequiresExactlyOneSource()
     {
-        Assert.Throws<CliException>(() => DotnetProjects.SeederArguments(CliOptions.Parse(["seed"]), "."));
-        Assert.Throws<CliException>(() => DotnetProjects.SeederArguments(CliOptions.Parse(["seed", "--spec", "{}", "--scenario", "basic"]), "."));
+        Assert.Throws<CliException>(() => DotnetProjects.SeederArguments(CliOptions.Parse(["seed"])));
+        Assert.Throws<CliException>(() => DotnetProjects.SeederArguments(CliOptions.Parse(["seed", "--spec", "{}", "--scenario", "basic"])));
     }
 
     [Fact]
@@ -243,18 +246,21 @@ public class CliAndBuildTests
     {
         var path = Path.Combine("fixtures", "file with spaces.json");
         var options = CliOptions.Parse(["seed-validate", "--db", "lab", "--", "--spec-file", path, "--json"]);
-        Assert.Equal(["validate", "--spec-file", Path.GetFullPath(path), "--json"], DotnetProjects.SeederArguments(options, "."));
+        Assert.Equal(["validate", "--spec-file", Path.GetFullPath(path), "--json"], DotnetProjects.SeederArguments(options));
         Assert.Equal("lab", options.ExplicitDb);
     }
 
     [Fact]
-    public void ResolvesRecipeNamesAndFilePaths()
+    public void SeedValidateAcceptsAScenarioName()
     {
-        using var directory = new TemporaryDirectory();
-        var recipe = directory.Write("tools/EMSmart.Seeder/Recipes/group/test-recipe.json", "{}");
-        Assert.Equal(recipe, DotnetProjects.ResolveRecipe(directory.Root, "test-recipe"));
-        Assert.Equal(recipe, DotnetProjects.ResolveRecipe(directory.Root, recipe));
-        Assert.Throws<CliException>(() => DotnetProjects.ResolveRecipe(directory.Root, "no-such-recipe"));
+        var options = CliOptions.Parse(["seed-validate", "--scenario", "dev-default"]);
+        Assert.Equal(["validate", "--scenario", "dev-default"], DotnetProjects.SeederArguments(options));
+    }
+
+    [Fact]
+    public void RecipeIsNoLongerASeedSource()
+    {
+        Assert.Throws<CliException>(() => CliOptions.Parse(["seed", "--recipe", "basic"]));
     }
 
     [Theory]
@@ -262,6 +268,32 @@ public class CliAndBuildTests
     [InlineData("seed-list", "list")]
     public void SeederCatalogCommandsPassThroughJson(string command, string verb)
     {
-        Assert.Equal([verb, "--json"], DotnetProjects.SeederArguments(CliOptions.Parse([command, "--json"]), "."));
+        Assert.Equal([verb, "--json"], DotnetProjects.SeederArguments(CliOptions.Parse([command, "--json"])));
+    }
+
+    [Fact]
+    public void ResolveBackendPrefersRunningStackOverConfiguredBackend()
+    {
+        using var root = new TemporaryDirectory();
+        using var configured = new TemporaryDirectory();
+        using var running = new TemporaryDirectory();
+        configured.Write("src/WebApi/WebAPI.csproj", "<Project />");
+        running.Write("src/WebApi/WebAPI.csproj", "<Project />");
+
+        var resolved = Program.ResolveBackend(root.Root, explicitBackend: null, configuredBackend: configured.Root,
+            currentDirectory: root.Root, runningBackend: running.Root);
+
+        Assert.Equal(Path.GetFullPath(running.Root), resolved);
+    }
+
+    [Fact]
+    public void SqlCommandExtractsTableNamesAndClosestMatches()
+    {
+        var tables = SqlCommand.ExtractTableNames(
+            """SELECT p.id, a.name FROM public.provider p JOIN "provider_alias" a ON a.provider_id = p.id""");
+        Assert.Equal(["provider", "provider_alias"], tables);
+
+        var closest = SqlCommand.ClosestMatches("provider_aliass", ["encounter", "provider", "provider_alias", "payor"], 2);
+        Assert.Equal("provider_alias", closest[0]);
     }
 }
