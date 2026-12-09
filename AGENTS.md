@@ -55,4 +55,4 @@ dotnet test development/audit-inbox.tests/AuditInbox.Tests.csproj
 dotnet test tests/Seeder.IntegrationTests/Seeder.IntegrationTests.csproj -p:EmsmartBackendRoot=<absolute-backend-path>
 ```
 
-For end-to-end fixture creation, smoke testing, worker checks, and teardown steps, load [local-development](.agents/skills/local-development/SKILL.md).
+For end-to-end fixture creation, smoke testing, worker checks, and teardown steps, load [local-development](.agents/skills/local-development/SKILL.md). `.claude/skills` is a copy of `.agents/skills`, not a symlink, because Windows checks symlinks out as plain files. Edit both; CI fails if they differ.

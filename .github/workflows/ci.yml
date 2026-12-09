@@ -20,6 +20,12 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
+      # Claude reads .claude/skills, other agents read .agents/skills. They are copies, not a
+      # symlink, because Windows checks git symlinks out as plain text files.
+      - name: Check agent skill copies match
+        if: runner.os == 'Linux'
+        run: diff -r .agents/skills .claude/skills
+
       - name: Run LocalCli unit tests
         run: dotnet test tests/LocalCli.UnitTests/LocalCli.UnitTests.csproj --configuration Release
 
