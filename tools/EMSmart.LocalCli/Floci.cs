@@ -141,6 +141,44 @@ internal sealed class Floci(string backend, string toolingRoot, ConsoleOutput ou
         return await PutBucketNotificationsAsync(client, db, queues, cancellationToken);
     }
 
+    // DynamoDB tables the worker needs (EmsmartCommon's MessageControlService and RunnerCheckpointService).
+    // They hold message IDs only, so every scratch database shares them.
+    internal static readonly string[] WorkerTables = ["MessageControlTable", "RunnerCheckpointTable"];
+
+    internal static async Task EnsureWorkerTablesAsync(CancellationToken cancellationToken)
+    {
+        if (!await ReachableAsync(cancellationToken))
+        {
+            return;
+        }
+        using var client = CreateClient();
+        foreach (var table in WorkerTables)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, Url + "/")
+            {
+                Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    TableName = table,
+                    BillingMode = "PAY_PER_REQUEST",
+                    AttributeDefinitions = new[] { new { AttributeName = "MessageId", AttributeType = "S" } },
+                    KeySchema = new[] { new { AttributeName = "MessageId", KeyType = "HASH" } }
+                }))
+            };
+            request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/x-amz-json-1.0");
+            request.Headers.Add("X-Amz-Target", "DynamoDB_20120810.CreateTable");
+            Authorize(request, "dynamodb");
+            using var response = await client.SendAsync(request, cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                var payload = await response.Content.ReadAsStringAsync(cancellationToken);
+                if (!payload.Contains("ResourceInUseException", StringComparison.Ordinal))
+                {
+                    throw new CliException($"Floci CreateTable {table} failed: {payload[..Math.Min(300, payload.Length)]}");
+                }
+            }
+        }
+    }
+
     internal static async Task<string[]> DeleteScopedQueuesAsync(string db, CancellationToken cancellationToken)
     {
         return await DeleteQueuesByPrefixAsync(QueuePrefix(db), cancellationToken);
