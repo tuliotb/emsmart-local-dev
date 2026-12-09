@@ -89,7 +89,7 @@ internal sealed class SeedRunDetails(DbContext db) : IDisposable
         }
 
         var apiBase = Environment.GetEnvironmentVariable("EMSEEDER_API_URL")?.TrimEnd('/') ?? "http://127.0.0.1:5001";
-        var uiBase = Environment.GetEnvironmentVariable("EMSEEDER_UI_URL")?.TrimEnd('/') ?? "http://localhost:4200";
+        var uiBase = Environment.GetEnvironmentVariable("EMSEEDER_UI_URL")?.TrimEnd('/') ?? "http://127.0.0.1:4200";
         var details = encounters.Select(row =>
         {
             var encounterUrl = $"{apiBase}/v1/encounters/{row.Id}";
