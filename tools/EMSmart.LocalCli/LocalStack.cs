@@ -30,7 +30,9 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
     private const string ApiUrl = "http://127.0.0.1:5001";
     private const string AuditInboxUrl = "http://127.0.0.1:5088";
     private const string BillingRulesUrl = "http://127.0.0.1:5002";
-    private const string FrontendUrl = "http://localhost:4200";
+    // Not localhost: the local-full-stack guard deletes the token cookies on its host, and cookies
+    // ignore ports, so localhost would log out a normal `yarn start` session.
+    private const string FrontendUrl = "http://127.0.0.1:4200";
     private static readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private static readonly TimeSpan _pollInterval = TimeSpan.FromMilliseconds(250);
     private readonly string _statePath = Path.Combine(stateDirectory, "stack.json");
