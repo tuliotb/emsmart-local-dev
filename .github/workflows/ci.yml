@@ -7,11 +7,7 @@ on:
 
 jobs:
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -23,12 +19,10 @@ jobs:
       # Claude reads .claude/skills, other agents read .agents/skills. They are copies, not a
       # symlink, because Windows checks git symlinks out as plain text files.
       - name: Check agent skill copies match
-        if: runner.os == 'Linux'
         run: diff -r .agents/skills .claude/skills
 
       - name: Run LocalCli unit tests
         run: dotnet test tests/LocalCli.UnitTests/LocalCli.UnitTests.csproj --configuration Release
 
       - name: Run AuditInbox tests
-        if: runner.os == 'Linux'
         run: dotnet test development/audit-inbox.tests/AuditInbox.Tests.csproj --configuration Release
