@@ -1,3 +1,7 @@
+# Same project name as EMSmart2.0's own compose file on purpose: e2 replaces it and reuses its
+# local-development-* containers, host ports and volumes. See README "Shared Docker containers".
+name: local-development
+
 services:
   db:
     image: postgres:16.2-bookworm
