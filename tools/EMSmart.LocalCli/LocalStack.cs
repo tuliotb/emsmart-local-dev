@@ -1113,29 +1113,39 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
 
     internal static PortListener[] ProbePortListeners(int[] ports)
     {
-        if (ports.Length == 0 || OperatingSystem.IsWindows())
+        if (ports.Length == 0)
         {
             return [];
         }
 
+        if (OperatingSystem.IsWindows())
+        {
+            var netstat = RunPortProbe("netstat", ["-ano"]);
+            return netstat is null ? [] : ParseNetstatOutput(netstat, ports, WindowsProcessName);
+        }
+
+        var lsof = RunPortProbe("lsof", ["-nP", $"-iTCP:{string.Join(",", ports.Distinct())}", "-sTCP:LISTEN", "-F", "pcn"]);
+        return lsof is null ? [] : ParseLsofFieldOutput(lsof);
+    }
+
+    private static string? RunPortProbe(string fileName, string[] arguments)
+    {
         try
         {
-            var spec = string.Join(",", ports.Distinct());
-            var start = new ProcessStartInfo("lsof")
+            var start = new ProcessStartInfo(fileName)
             {
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true
             };
-            start.ArgumentList.Add("-nP");
-            start.ArgumentList.Add($"-iTCP:{spec}");
-            start.ArgumentList.Add("-sTCP:LISTEN");
-            start.ArgumentList.Add("-F");
-            start.ArgumentList.Add("pcn");
+            foreach (var argument in arguments)
+            {
+                start.ArgumentList.Add(argument);
+            }
             using var process = Process.Start(start);
             if (process is null)
             {
-                return [];
+                return null;
             }
             var stdout = process.StandardOutput.ReadToEnd();
             if (!process.WaitForExit(2000))
@@ -1148,14 +1158,54 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
                 {
                     // Ignore timeout cleanup errors.
                 }
-                return [];
+                return null;
             }
-            return ParseLsofFieldOutput(stdout);
+            return stdout;
         }
         catch
         {
-            return [];
+            return null;
         }
+    }
+
+    private static string WindowsProcessName(int pid)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            return process.ProcessName;
+        }
+        catch
+        {
+            return "unknown";
+        }
+    }
+
+    // Parses `netstat -ano`. A listening TCP socket has a wildcard remote address (0.0.0.0:0 or [::]:0);
+    // matching on that instead of the State column keeps this working on non-English Windows.
+    internal static PortListener[] ParseNetstatOutput(string output, int[] ports, Func<int, string> processName)
+    {
+        var results = new List<PortListener>();
+        foreach (var rawLine in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var parts = rawLine.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 5 || !parts[0].Equals("TCP", StringComparison.OrdinalIgnoreCase) ||
+                parts[2] is not ("0.0.0.0:0" or "[::]:0"))
+            {
+                continue;
+            }
+            var colon = parts[1].LastIndexOf(':');
+            if (colon < 0 || !int.TryParse(parts[1].AsSpan(colon + 1), out var port) || !ports.Contains(port) ||
+                !int.TryParse(parts[^1], out var pid) || pid <= 0)
+            {
+                continue;
+            }
+            if (!results.Any(existing => existing.Port == port && existing.Pid == pid))
+            {
+                results.Add(new PortListener(port, pid, processName(pid)));
+            }
+        }
+        return [.. results.OrderBy(r => r.Port).ThenBy(r => r.Pid)];
     }
 
     internal static PortListener[] ParseLsofFieldOutput(string output)
@@ -1272,6 +1322,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
             RedirectStandardError = true
         };
         startInfo.ArgumentList.Add("-NoProfile");
+        startInfo.ArgumentList.Add("-NonInteractive");
         startInfo.ArgumentList.Add("-Command");
         startInfo.ArgumentList.Add(BuildWindowsDetachedScript(spec, logPath));
         AppEnvironment.Apply(startInfo, spec.Environment);
@@ -1287,26 +1338,49 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         return pid;
     }
 
+    // Start-Process must not get -RedirectStandardOutput/-RedirectStandardError: with them PowerShell
+    // calls CreateProcess with inherited handles, the service holds the launcher's stdout pipe open, and
+    // ReadToEnd() above blocks until the service exits. Without them it uses ShellExecute and the
+    // service inherits nothing, so cmd.exe does the log redirection instead. The recorded PID is
+    // cmd's; StopProcess kills the whole tree.
     internal static string BuildWindowsDetachedScript(ServiceSpec spec, string logPath)
     {
         static string PsSingleQuote(string value) => "'" + value.Replace("'", "''") + "'";
-        // Windows PowerShell 5.1 joins Start-Process -ArgumentList elements with spaces without
-        // re-quoting entries containing spaces, so embed double quotes around arguments with spaces.
-        static string PsProcessArg(string value)
+
+        var commandLine = string.Join(" ", spec.Command.Select(QuoteForCmd));
+        // /s makes cmd strip only the outer quotes and run the rest verbatim, so quoted paths survive.
+        var cmdArguments = $"/d /s /c \"{commandLine} > {QuoteForCmd(logPath)} 2>&1\"";
+        return $"$p = Start-Process -FilePath 'cmd.exe' -ArgumentList {PsSingleQuote(cmdArguments)} " +
+            $"-WorkingDirectory {PsSingleQuote(spec.WorkingDirectory)} " +
+            "-WindowStyle Hidden -PassThru; Write-Output $p.Id";
+    }
+
+    // Quotes one argument for a cmd.exe command line using the MSVC argv rules the target program
+    // parses with. Arguments with cmd metacharacters or delimiters (, ; =) are quoted too, so cmd treats
+    // them as literal. cmd still expands %VAR% inside quotes when VAR is defined; no service argument uses '%'.
+    internal static string QuoteForCmd(string value)
+    {
+        if (value.Length > 0 && !value.Any(c => char.IsWhiteSpace(c) || "\"&|<>^(),;=".Contains(c)))
         {
-            var needsQuotes = value.Length == 0 || value.Any(c => char.IsWhiteSpace(c) || c == '"');
-            var formatted = needsQuotes ? "\"" + value.Replace("\"", "\\\"") + "\"" : value;
-            return PsSingleQuote(formatted);
+            return value;
         }
 
-        var errPath = logPath + ".err";
-        var escapedArgs = string.Join(", ", spec.Command.Skip(1).Select(PsProcessArg));
-        return $"$p = Start-Process -FilePath {PsSingleQuote(spec.Command[0])} " +
-            (spec.Command.Length > 1 ? $"-ArgumentList @({escapedArgs}) " : "") +
-            $"-WorkingDirectory {PsSingleQuote(spec.WorkingDirectory)} " +
-            $"-RedirectStandardOutput {PsSingleQuote(logPath)} " +
-            $"-RedirectStandardError {PsSingleQuote(errPath)} " +
-            "-WindowStyle Hidden -PassThru; Write-Output $p.Id";
+        var quoted = new System.Text.StringBuilder("\"");
+        var backslashes = 0;
+        foreach (var c in value)
+        {
+            if (c == '\\')
+            {
+                backslashes++;
+                continue;
+            }
+            quoted.Append('\\', c == '"' ? backslashes * 2 + 1 : backslashes);
+            quoted.Append(c);
+            backslashes = 0;
+        }
+        quoted.Append('\\', backslashes * 2);
+        quoted.Append('"');
+        return quoted.ToString();
     }
 
     private static Process StartForegroundProcess(ServiceSpec spec, Action<string> onLine)
