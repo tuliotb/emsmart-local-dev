@@ -300,6 +300,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         }
 
         await EnsureContainersRunningAsync(toolingRoot, postgres, cancellationToken);
+        await Floci.EnsureWorkerTablesAsync(cancellationToken);
         var dbInitSeconds = await EnsureDatabaseInitializedAsync(options, db, postgres, database, cancellationToken);
         if (dbInitSeconds == 0)
         {
