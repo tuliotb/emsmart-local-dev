@@ -16,6 +16,8 @@ internal static class AppEnvironment
     internal const int BillingRulesPort = 5002;
     internal const int AuditInboxPort = 5088;
     internal const int FrontendPort = 4200;
+    // A cold Angular build can take close to two minutes.
+    internal const int FrontendWaitTimeoutSeconds = 300;
 
     private static readonly HashSet<string> _otherServiceQueues = new(
         ["audit-queue", "scheduled-queue", "emsafe-events-queue", "billing-rules-v2-queue", "identity-verification-request-queue"],

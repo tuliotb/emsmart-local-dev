@@ -138,7 +138,7 @@ internal static class Program
                         }
                     }
                 }
-                var timeout = options.Has("--wait-timeout") ? options.WaitTimeoutSeconds : Math.Max(options.WaitTimeoutSeconds, 120);
+                var timeout = options.Has("--wait-timeout") ? options.WaitTimeoutSeconds : Math.Max(options.WaitTimeoutSeconds, AppEnvironment.FrontendWaitTimeoutSeconds);
                 return await new LocalStack(LocalStack.StateDirectory(), processes, output)
                     .SwitchFrontendAsync(frontendPath, stop, timeout, cancellationToken);
             }

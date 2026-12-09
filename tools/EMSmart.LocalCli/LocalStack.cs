@@ -33,6 +33,8 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
     // Not localhost: the local-full-stack guard deletes the token cookies on its host, and cookies
     // ignore ports, so localhost would log out a normal `yarn start` session.
     private const string FrontendUrl = "http://127.0.0.1:4200";
+    // Includes the first image pull (about 3 GB, mostly otel-lgtm), which can take minutes.
+    private const int ComposeTimeoutSeconds = 900;
     private static readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private static readonly TimeSpan _pollInterval = TimeSpan.FromMilliseconds(250);
     private readonly string _statePath = Path.Combine(stateDirectory, "stack.json");
@@ -355,8 +357,8 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         var composeFile = Path.Combine(toolingRoot, "development", "local-development", "docker-compose.yml");
         if (!allRequiredUp)
         {
-            output.Info("Starting local Docker containers (Postgres, Redis, Floci, Grafana/Loki/Tempo)...");
-            var result = await processes.RunAsync(["docker", "compose", "-f", composeFile, "up", "-d"], toolingRoot, timeoutSeconds: 120);
+            output.Info("Starting local Docker containers (Postgres, Redis, Floci, Grafana/Loki/Tempo); the first run downloads about 3 GB of images...");
+            var result = await processes.RunAsync(["docker", "compose", "-f", composeFile, "up", "-d"], toolingRoot, timeoutSeconds: ComposeTimeoutSeconds);
             if (!result.Ok)
             {
                 throw new CliException($"docker compose up failed (exit {result.ExitCode}): {Program.Tail(result.Output.Trim(), 1500)}");
@@ -367,7 +369,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
             output.Info("Recreating local-development-otel-1 from local compose to expose Loki port 3100...");
             var recreate = await processes.RunAsync(
                 ["docker", "compose", "-f", composeFile, "up", "-d", "--force-recreate", "otel"],
-                toolingRoot, timeoutSeconds: 120);
+                toolingRoot, timeoutSeconds: ComposeTimeoutSeconds);
             if (!recreate.Ok)
             {
                 throw new CliException($"Failed to recreate otel container with port 3100 (exit {recreate.ExitCode}): {Program.Tail(recreate.Output.Trim(), 1500)}");
@@ -980,7 +982,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
             foreach (var record in started)
             {
                 var timeoutSeconds = record.Name == "frontend" && !options.Has("--wait-timeout")
-                    ? Math.Max(options.WaitTimeoutSeconds, 120)
+                    ? Math.Max(options.WaitTimeoutSeconds, AppEnvironment.FrontendWaitTimeoutSeconds)
                     : options.WaitTimeoutSeconds;
                 if (record.HealthUrl is not null)
                 {
