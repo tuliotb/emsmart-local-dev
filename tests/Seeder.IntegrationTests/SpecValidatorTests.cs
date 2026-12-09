@@ -179,6 +179,13 @@ public sealed class SpecValidatorTests
             """{"key":"shorthand","payor":{"unknownField":"x"},"encounters":[{}]}"""));
         Assert.Equal("invalid_spec", invalid.Error.Code);
         Assert.False(string.IsNullOrWhiteSpace(invalid.Error.Hint));
+
+        var badEntity = Assert.Throws<SeedValidationException>(() => SpecValidator.Parse(
+            """{"key":"bad-ent","entities":[{"entity":"PatientCoverage"}]}"""));
+        Assert.Equal("invalid_spec", badEntity.Error.Code);
+        Assert.Contains("\"type\"", badEntity.Error.Hint);
+        Assert.Contains("\"linkTo\"", badEntity.Error.Hint);
+        Assert.Contains("\"values\"", badEntity.Error.Hint);
     }
 
     [Fact]
@@ -189,5 +196,11 @@ public sealed class SpecValidatorTests
         var entities = doc.RootElement.GetProperty("entities").EnumerateArray()
             .Select(item => item.GetProperty("entity").GetString()).ToArray();
         Assert.Contains("EncounterVitalSign", entities);
+
+        var coverageJson = System.Text.Json.JsonSerializer.Serialize(EntitySchema.Describe("PatientCoverage"));
+        using var coverageDoc = System.Text.Json.JsonDocument.Parse(coverageJson);
+        var payorTypeProp = coverageDoc.RootElement.GetProperty("properties").EnumerateArray()
+            .Single(p => p.GetProperty("name").GetString() == "PayorTypeId");
+        Assert.Equal("payor_type", payorTypeProp.GetProperty("column").GetString());
     }
 }

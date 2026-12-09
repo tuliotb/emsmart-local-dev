@@ -607,7 +607,8 @@ public sealed class SpecRunnerTests(PostgresFixture postgres)
               "key": "rn-cov-ok",
               "provider": "Coverage Test EMS",
               "encounters": [
-                { "key": "e1", "status": "Approved", "payor": "MEDICARE" }
+                { "key": "e1", "status": "Approved", "payor": "MEDICARE" },
+                { "key": "e2", "status": "New", "payor": "MEDICARE", "properties": { "isDefaultHcpcsModifier": false, "hcpcsModifiers": "GM" } }
               ],
               "entities": [
                 {
@@ -620,7 +621,7 @@ public sealed class SpecRunnerTests(PostgresFixture postgres)
                   "key": "c2",
                   "type": "PatientCoverage",
                   "linkTo": { "PatientId": "e1.patient", "PayorId": "e1.payor" },
-                  "values": { "policyNumber": "MEM-1002", "firstName": null }
+                  "values": { "policyNumber": "MEM-1002", "firstName": null, "coverageType": "Liability" }
                 }
               ]
             }
@@ -631,14 +632,27 @@ public sealed class SpecRunnerTests(PostgresFixture postgres)
         Assert.True(report.Succeeded, report.Error?.ToString());
         await postgres.QueryAsync(async db =>
         {
-            var encounter = await db.Encounters.Include(row => row.Patient).ThenInclude(p => p!.PatientCoverages)
+            var encounter = await db.Encounters
+                .Include(row => row.PrimaryPayor)
+                .Include(row => row.Patient).ThenInclude(p => p!.PatientCoverages)
                 .SingleAsync(row => row.LegacyAccountId == "SEED-SPEC-rn-cov-ok:e1");
+            Assert.True(encounter.IsDefaultHcpcsModifier);
+            Assert.Equal("RH", encounter.HcpcsModifiers);
+
+            var overriddenEncounter = await db.Encounters
+                .SingleAsync(row => row.LegacyAccountId == "SEED-SPEC-rn-cov-ok:e2");
+            Assert.False(overriddenEncounter.IsDefaultHcpcsModifier);
+            Assert.Equal("GM", overriddenEncounter.HcpcsModifiers);
+
             var patient = encounter.Patient!;
             var c1 = patient.PatientCoverages!.Single(c => c.PolicyNumber == "MEM-1001");
             Assert.Equal(1, c1.Order);
+            Assert.Equal(encounter.PrimaryPayor!.PayorTypeId, c1.PayorTypeId);
+            Assert.Equal(CoverageType.Primary, c1.CoverageType);
             Assert.Equal(patient.FirstName, c1.FirstName);
             Assert.Equal(patient.LastName, c1.LastName);
             Assert.Equal(patient.Gender, c1.Gender);
+            Assert.Equal(patient.BirthDate, c1.BirthDate);
             Assert.Equal(patient.ResidenceAddress1, c1.Address1);
             Assert.Equal(patient.ResidenceCity, c1.City);
             Assert.Equal(patient.ResidenceState, c1.State);
@@ -646,6 +660,7 @@ public sealed class SpecRunnerTests(PostgresFixture postgres)
 
             var c2 = patient.PatientCoverages!.Single(c => c.PolicyNumber == "MEM-1002");
             Assert.Equal(2, c2.Order);
+            Assert.Equal(CoverageType.Liability, c2.CoverageType);
             Assert.Null(c2.FirstName);
             Assert.Equal(patient.LastName, c2.LastName);
             return 0;

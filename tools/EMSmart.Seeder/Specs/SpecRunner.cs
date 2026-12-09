@@ -413,6 +413,9 @@ public sealed class SpecRunner
             TransportReason = TransportReason.A,
             IsAssignmentAccepted = payor.IsDefaultAssignmentPaymentAccepted ?? true,
             SignatureType = SignatureType.Release_Assign,
+            // Match the seeded Residence -> Hospital locations so Angular's Billing tab allows Approval.
+            IsDefaultHcpcsModifier = true,
+            HcpcsModifiers = "RH",
             CreateTimestamp = Now,
             ApprovedDateTime = approved ? Now : null
         };

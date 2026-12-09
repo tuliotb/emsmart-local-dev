@@ -296,14 +296,18 @@ public sealed class ModelGraphEngine(SeedContext context)
         return entity;
     }
 
-    // E2's ValidatePatientPayorsForApprovedEncounter requires subscriber demographics on every PatientCoverage
-    // when an encounter is saved in Approved. Fill unset fields from the owning patient while keeping explicit overrides.
+    // E2's ValidatePatientPayorsForApprovedEncounter and Angular's Encounter Coverage form require subscriber
+    // demographics, payor type, and coverage type on every PatientCoverage when an encounter is saved in Approved.
+    // Fill unset fields from the owning patient and payor while keeping explicit overrides.
     private async Task PopulateApprovalReadyCoverageAsync(PatientCoverage coverage, IEntityType type,
         Dictionary<IProperty, object?> supplied, Dictionary<string, object>? links, CancellationToken ct)
     {
         var patient = links?.Values.OfType<Patient>().FirstOrDefault(p => p.Id == coverage.PatientId)
             ?? Db.Set<Patient>().Local.FirstOrDefault(p => p.Id == coverage.PatientId)
             ?? (coverage.PatientId > 0 ? await Db.Set<Patient>().AsNoTracking().FirstOrDefaultAsync(p => p.Id == coverage.PatientId, ct) : null);
+        var payor = links?.Values.OfType<Payor>().FirstOrDefault(p => p.Id == coverage.PayorId)
+            ?? Db.Set<Payor>().Local.FirstOrDefault(p => p.Id == coverage.PayorId)
+            ?? (coverage.PayorId > 0 ? await Db.Set<Payor>().AsNoTracking().FirstOrDefaultAsync(p => p.Id == coverage.PayorId, ct) : null);
 
         bool WasSupplied(string propertyName) =>
             type.FindProperty(propertyName) is { } prop && supplied.ContainsKey(prop);
@@ -318,6 +322,20 @@ public sealed class ModelGraphEngine(SeedContext context)
                 : 0;
             coverage.Order = maxOrder + 1;
         }
+        if (!WasSupplied(nameof(PatientCoverage.PayorTypeId)) && coverage.PayorTypeId is null &&
+            payor?.PayorTypeId is int payorTypeId and > 0)
+        {
+            coverage.PayorTypeId = payorTypeId;
+        }
+        if (!WasSupplied(nameof(PatientCoverage.CoverageType)) && coverage.CoverageType is null)
+        {
+            coverage.CoverageType = coverage.Order switch
+            {
+                1 => CoverageType.Primary,
+                2 => CoverageType.Secondary,
+                _ => CoverageType.Tertiary
+            };
+        }
         if (!WasSupplied(nameof(PatientCoverage.FirstName)) && string.IsNullOrEmpty(coverage.FirstName))
         {
             coverage.FirstName = !string.IsNullOrEmpty(patient?.FirstName) ? patient.FirstName : "Fixture";
@@ -329,6 +347,10 @@ public sealed class ModelGraphEngine(SeedContext context)
         if (!WasSupplied(nameof(PatientCoverage.Gender)) && coverage.Gender is null)
         {
             coverage.Gender = patient?.Gender ?? Gender.Female;
+        }
+        if (!WasSupplied(nameof(PatientCoverage.BirthDate)) && coverage.BirthDate is null && patient?.BirthDate is { } birthDate)
+        {
+            coverage.BirthDate = birthDate;
         }
         if (!WasSupplied(nameof(PatientCoverage.Address1)) && string.IsNullOrEmpty(coverage.Address1))
         {

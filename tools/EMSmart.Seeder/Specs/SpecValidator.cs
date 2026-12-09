@@ -42,8 +42,12 @@ public static class SpecValidator
         }
         catch (JsonException ex)
         {
-            throw Error(ex.Path ?? "spec", ex.Message,
-                hint: "Check field names and JSON types with 'e2 seed-schema --json' (or 'e2 seed-schema --entity <Name> --json' for entity columns).");
+            var isEntitySpec = (ex.Path?.Contains(".entities[", StringComparison.OrdinalIgnoreCase) ?? false) ||
+                ex.Message.Contains("EntitySpec", StringComparison.Ordinal);
+            var hint = isEntitySpec
+                ? "Each entry in 'entities' uses: { \"type\": \"<EntityName>\", \"key\": \"<optional>\", \"linkTo\": \"<ref or {fk:ref}>\", \"values\": { ... } }. Run 'e2 seed-schema --json' for full spec syntax."
+                : "Check field names and JSON types with 'e2 seed-schema --json' (or 'e2 seed-schema --entity <Name> --json' for entity columns).";
+            throw Error(ex.Path ?? "spec", ex.Message, hint: hint);
         }
 
         ValidateKey(spec.Key, "key");
