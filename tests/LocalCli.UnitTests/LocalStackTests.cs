@@ -302,6 +302,93 @@ public class LocalStackTests
         }
     }
 
+    [Theory]
+    [InlineData("dotnet", "dotnet")]
+    [InlineData("", "\"\"")]
+    [InlineData(@"C:\Program Files\nodejs\node.exe", "\"C:\\Program Files\\nodejs\\node.exe\"")]
+    [InlineData(@"C:\dir with space\", "\"C:\\dir with space\\\\\"")]
+    [InlineData("a&b", "\"a&b\"")]
+    [InlineData(@"C:\a,b\node.exe", "\"C:\\a,b\\node.exe\"")]
+    [InlineData("say \"hi\"", "\"say \\\"hi\\\"\"")]
+    public void QuotesArgumentsForCmd(string value, string expected)
+    {
+        Assert.Equal(expected, LocalStack.QuoteForCmd(value));
+    }
+
+    [Fact]
+    public async Task DetachedProcessReturnsWithoutWaitingForTheServiceOnWindows()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var dir = new TemporaryDirectory();
+        var workDir = Directory.CreateDirectory(Path.Combine(dir.Root, "work dir")).FullName;
+        var logPath = Path.Combine(dir.Root, "log dir", "svc.log");
+        var spec = new ServiceSpec(
+            "ping-test",
+            ["ping", "-n", "30", "127.0.0.1"],
+            workDir,
+            new Dictionary<string, string>(),
+            Port: null,
+            Url: null,
+            HealthUrl: null);
+
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        var pid = LocalStack.StartDetachedProcess(spec, logPath);
+        stopwatch.Stop();
+        try
+        {
+            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(15),
+                $"StartDetachedProcess waited {stopwatch.Elapsed} for a 30-second service.");
+
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            var logged = false;
+            while (!logged && DateTime.UtcNow < deadline)
+            {
+                logged = LocalStack.ReadServiceLogLines(logPath).Any(line => line.Contains("127.0.0.1", StringComparison.Ordinal));
+                await Task.Delay(100);
+            }
+            Assert.True(logged, "Service output never reached the log file.");
+
+            using var process = System.Diagnostics.Process.GetProcessById(pid);
+            Assert.False(process.HasExited);
+        }
+        finally
+        {
+            try
+            {
+                using var proc = System.Diagnostics.Process.GetProcessById(pid);
+                proc.Kill(entireProcessTree: true);
+                proc.WaitForExit(5000);
+            }
+            catch
+            {
+                // Already exited.
+            }
+        }
+    }
+
+    [Fact]
+    public void ParsesNetstatListenersOnRequestedPorts()
+    {
+        const string output =
+            "\r\nActive Connections\r\n\r\n" +
+            "  Proto  Local Address          Foreign Address        State           PID\r\n" +
+            "  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1000\r\n" +
+            "  TCP    127.0.0.1:5001         0.0.0.0:0              LISTENING       4242\r\n" +
+            "  TCP    127.0.0.1:5001         127.0.0.1:60000        ESTABLISHED     4242\r\n" +
+            "  TCP    127.0.0.1:60000        127.0.0.1:5001         ESTABLISHED     777\r\n" +
+            "  TCP    [::1]:5001             [::]:0                 ABHÖREN         4242\r\n" +
+            "  TCP    [::]:5088              [::]:0                 LISTENING       31\r\n" +
+            "  UDP    0.0.0.0:5001           *:*                                    55\r\n";
+
+        var listeners = LocalStack.ParseNetstatOutput(output, [5001, 5088], pid => pid == 4242 ? "dotnet" : "AuditInbox");
+
+        Assert.Equal([new PortListener(5001, 4242, "dotnet"), new PortListener(5088, 31, "AuditInbox")], listeners);
+    }
+
     [Fact]
     public void QuotesWindowsDetachedArgumentsWithSpacesAndReadsStderrSidecar()
     {
@@ -313,8 +400,14 @@ public class LocalStackTests
             5001, null, null);
 
         var script = LocalStack.BuildWindowsDetachedScript(spec, @"C:\Users\Jane Doe\logs\api.log");
-        Assert.Contains("'\"C:\\Users\\Jane Doe\\ems2\\WebApi.dll\"'", script);
-        Assert.Contains("'--urls=http://127.0.0.1:5001'", script);
+        Assert.Equal(
+            "$p = Start-Process -FilePath 'cmd.exe' -ArgumentList " +
+            "'/d /s /c \"dotnet \"C:\\Users\\Jane Doe\\ems2\\WebApi.dll\" \"--urls=http://127.0.0.1:5001\" " +
+            "> \"C:\\Users\\Jane Doe\\logs\\api.log\" 2>&1\"' " +
+            "-WorkingDirectory 'C:\\Users\\Jane Doe\\ems2' -WindowStyle Hidden -PassThru; Write-Output $p.Id",
+            script);
+        // Redirect parameters make PowerShell hand the launcher's stdout pipe to the service (see BuildWindowsDetachedScript).
+        Assert.DoesNotContain("-Redirect", script);
 
         using var state = new TemporaryDirectory();
         state.Write("logs/api.log", "started\n");
