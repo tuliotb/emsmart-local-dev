@@ -346,25 +346,51 @@ public class LocalStackTests
     }
 
     [Fact]
-    public void FrontendSpecDetectsYarnAndResolvesNvmrcNodeVersion()
+    public void FrontendSpecDetectsYarnChecksNvmrcMajorAndSupportsNodeOverride()
     {
         using var frontend = new TemporaryDirectory();
         frontend.Write("yarn.lock", "");
-        var missing = Assert.Throws<CliException>(() => LocalStack.PlanFrontendSpec(frontend.Root));
+        frontend.Write(".nvmrc", "20.19.0\n");
+
+        // Node version mismatch fails fast even before node_modules is installed.
+        var earlyMismatch = Assert.Throws<CliException>(() =>
+            LocalStack.PlanFrontendSpec(frontend.Root, _ => null, _ => "v24.1.0"));
+        Assert.Contains("Node 20", earlyMismatch.Message);
+        Assert.Contains("v24.1.0", earlyMismatch.Message);
+        Assert.Contains("E2_NODE_BIN", earlyMismatch.Message);
+
+        // Once Node matches, missing Angular CLI suggests yarn install.
+        var missing = Assert.Throws<CliException>(() =>
+            LocalStack.PlanFrontendSpec(frontend.Root, _ => null, _ => "v20.19.0"));
         Assert.Contains("yarn install", missing.Message);
 
         frontend.Write("node_modules/@angular/cli/bin/ng.js", "");
-        frontend.Write(".nvmrc", "20.19.0\n");
 
-        using var fakeHome = new TemporaryDirectory();
-        var nodeRel = OperatingSystem.IsWindows()
-            ? ".local/share/fnm/node-versions/v20.19.0/installation/node.exe"
-            : ".local/share/fnm/node-versions/v20.19.0/installation/bin/node";
-        var expectedNode = fakeHome.Write(nodeRel, "");
+        // Matching node on PATH works without any version-manager crawling.
+        var pathSpec = LocalStack.PlanFrontendSpec(frontend.Root, _ => null, _ => "v20.19.0");
+        Assert.Equal("node", pathSpec.Command[0]);
 
-        var spec = LocalStack.PlanFrontendSpec(frontend.Root, fakeHome.Root, key => key == "PATH" ? "/usr/bin" : null);
-        Assert.Equal(expectedNode, spec.Command[0]);
-        Assert.StartsWith(Path.GetDirectoryName(expectedNode)!, spec.Environment["PATH"]);
+        // Missing or unrunnable node fails fast.
+        var missingNode = Assert.Throws<CliException>(() =>
+            LocalStack.PlanFrontendSpec(frontend.Root, _ => null, _ => null));
+        Assert.Contains("Node 20", missingNode.Message);
+
+        // E2_NODE_BIN overrides the executable and prepends its directory to PATH.
+        using var fakeBin = new TemporaryDirectory();
+        var customNode = fakeBin.Write(OperatingSystem.IsWindows() ? "node.exe" : "node", "");
+        var overrideSpec = LocalStack.PlanFrontendSpec(
+            frontend.Root,
+            key => key switch { "E2_NODE_BIN" => customNode, "PATH" => "/usr/bin", _ => null },
+            exe => exe == customNode ? "v20.19.0" : null);
+        Assert.Equal(customNode, overrideSpec.Command[0]);
+        Assert.StartsWith(Path.GetDirectoryName(customNode)!, overrideSpec.Environment["PATH"]);
+
+        // Non-existent rooted E2_NODE_BIN fails fast.
+        var badOverride = Assert.Throws<CliException>(() => LocalStack.PlanFrontendSpec(
+            frontend.Root,
+            key => key == "E2_NODE_BIN" ? Path.Combine(fakeBin.Root, "missing-node") : null,
+            _ => "v20.19.0"));
+        Assert.Contains("does not exist", badOverride.Message);
     }
 
     [Fact]
@@ -392,10 +418,10 @@ public class LocalStackTests
     [Fact]
     public void ParsesFrontendAndSeedSchemaSearchOptions()
     {
-        var start = CliOptions.Parse(["frontend", "../front/aspire-local", "--wait-timeout", "180", "--json"]);
+        var start = CliOptions.Parse(["frontend", "../EMSmart2.0-Client-Application", "--wait-timeout", "180", "--json"]);
         Assert.Equal("frontend", start.Command);
         Assert.True(start.HasTarget);
-        Assert.Equal("../front/aspire-local", start.Target);
+        Assert.Equal("../EMSmart2.0-Client-Application", start.Target);
         Assert.Equal(180, start.WaitTimeoutSeconds);
 
         var stop = CliOptions.Parse(["frontend", "--stop", "--json"]);
@@ -445,5 +471,99 @@ public class LocalStackTests
 
         Assert.Contains("5001 (pid 4242, dotnet)", ex.Message);
         Assert.Contains("e2 down only stops stacks started by e2", ex.Message);
+    }
+
+    [Fact]
+    public async Task RestartPlansMergedOverridesKeepsLiveFrontendAndHandlesClearAndNoFrontend()
+    {
+        var parsed = CliOptions.Parse(["restart", "--feature", "approval_rules_block_override=false", "--build", "--json"]);
+        Assert.Equal("restart", parsed.Command);
+        Assert.True(parsed.Has("--build"));
+        Assert.Throws<CliException>(() => CliOptions.Parse(["restart", "--frontend", "../front", "--no-frontend"]));
+
+        using var backend = new TemporaryDirectory();
+        using var tooling = new TemporaryDirectory();
+        using var frontend = new TemporaryDirectory();
+        backend.Write("src/WebApi/appsettings.json", """
+            {
+              "QueueManager": { "queues": [
+                { "Id": "audit-queue", "Configuration": { "QueueUrl": "https://sqs/0/emsmart2-audit-dev" } }
+              ] }
+            }
+            """);
+        backend.Write("src/WorkerApp/appsettings.json", """
+            {
+              "QueueManager": { "queues": [
+                { "Id": "worker-queue", "Configuration": { "QueueUrl": "https://sqs/0/emsmart2-worker-dev" } },
+                { "Id": "encounter-import-queue", "Configuration": { "QueueUrl": "https://sqs/0/emsmart2-import-dev" } }
+              ] }
+            }
+            """);
+        frontend.Write("node_modules/@angular/cli/bin/ng.js", "");
+
+        var state = new StackState(
+            backend.Root,
+            "am21789-local",
+            DateTimeOffset.UtcNow,
+            [
+                new ServiceRecord("audit-inbox", 101, "http://127.0.0.1:5088", "http://127.0.0.1:5088/health", "/tmp/audit.log"),
+                new ServiceRecord("api", 102, "http://127.0.0.1:5001", "http://127.0.0.1:5001/_health/ready", "/tmp/api.log"),
+                new ServiceRecord("worker-app", 103, null, null, "/tmp/worker.log", "worker-queue"),
+                new ServiceRecord("frontend", 104, "http://localhost:4200", "http://127.0.0.1:4200/", "/tmp/frontend.log")
+            ],
+            PublishAuditLogs: true,
+            EnvOverrides: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["FeatureFlags__approval_rules"] = "true",
+                ["FeatureFlags__approval_rules_block_override"] = "true"
+            },
+            FrontendPath: frontend.Root);
+
+        // Flipping one flag preserves the rest, keeps the live frontend running, and restarts backend services.
+        var plan = LocalStack.PlanRestart(
+            state,
+            CliOptions.Parse(["restart", "--feature", "approval_rules_block_override=false"]),
+            tooling.Root,
+            isAlive: pid => pid == 104);
+        Assert.Equal(["audit-inbox", "api", "worker-app"], plan.SpecsToStart.Select(s => s.Name));
+        Assert.Equal(["audit-inbox", "api", "worker-app"], plan.ServicesToStop.Select(s => s.Name));
+        Assert.Equal(["frontend"], plan.KeptServices.Select(s => s.Name));
+        Assert.Equal("true", plan.EnvOverrides["FeatureFlags__approval_rules"]);
+        Assert.Equal("false", plan.EnvOverrides["FeatureFlags__approval_rules_block_override"]);
+        var apiSpec = Assert.Single(plan.SpecsToStart, s => s.Name == "api");
+        Assert.Equal("false", apiSpec.Environment["FeatureFlags__approval_rules_block_override"]);
+        Assert.Equal("true", apiSpec.Environment["FeatureFlags__approval_rules"]);
+
+        // --clear-overrides drops prior flags; --no-frontend stops the live frontend; --worker-queue switches queue.
+        var cleared = LocalStack.PlanRestart(
+            state,
+            CliOptions.Parse(["restart", "--clear-overrides", "--no-frontend", "--worker-queue", "encounter-import-queue"]),
+            tooling.Root,
+            isAlive: _ => true);
+        Assert.Empty(cleared.EnvOverrides);
+        Assert.Empty(cleared.KeptServices);
+        Assert.Contains(cleared.ServicesToStop, s => s.Name == "frontend");
+        Assert.Null(cleared.FrontendPath);
+        Assert.Equal("encounter-import-queue", Assert.Single(cleared.SpecsToStart, s => s.Name == "worker-app").QueueId);
+
+        // If the tracked frontend died, restart brings it back using FrontendPath.
+        var crashedFrontend = LocalStack.PlanRestart(
+            state,
+            CliOptions.Parse(["restart"]),
+            tooling.Root,
+            isAlive: _ => false,
+            readNodeVersion: _ => "v20.19.0");
+        Assert.Empty(crashedFrontend.KeptServices);
+        Assert.Contains(crashedFrontend.SpecsToStart, s => s.Name == "frontend");
+
+        // Restarting without an active stack fails cleanly.
+        using var emptyState = new TemporaryDirectory();
+        var stack = new LocalStack(emptyState.Root, new ProcessRunner(CancellationToken.None), new ConsoleOutput(false, TextWriter.Null, TextWriter.Null));
+        var noStack = await Assert.ThrowsAsync<CliException>(() => stack.RestartAsync(
+            CliOptions.Parse(["restart"]),
+            tooling.Root,
+            b => new DotnetProjects(new ProcessRunner(CancellationToken.None), tooling.Root, b, new ConsoleOutput(false, TextWriter.Null, TextWriter.Null), CancellationToken.None),
+            CancellationToken.None));
+        Assert.Contains("No local stack is running", noStack.Message);
     }
 }

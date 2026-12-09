@@ -112,7 +112,6 @@ public class CliAndBuildTests
     [Theory]
     [InlineData("tooling")]
     [InlineData("EMSmart2.0")]
-    [InlineData("ems2/master")]
     public void FindsInRepoAndCommonSiblingBackends(string relativeBackend)
     {
         using var directory = new TemporaryDirectory();

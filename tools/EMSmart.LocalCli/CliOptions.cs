@@ -25,6 +25,7 @@ internal sealed class CliOptions
         ["seed-validate"] = SeedSources,
         ["clean"] = ["--yes"],
         ["up"] = ["--frontend", "--full", "--with-billing-rules", "--no-billing-rules", "--no-audit", "--with-migrations", "--no-build", "--only", "--worker-queue", "--no-frontend", "--detach", "--wait-timeout", "--feature", "--env"],
+        ["restart"] = ["--feature", "--env", "--clear-overrides", "--build", "--with-migrations", "--worker-queue", "--frontend", "--no-frontend", "--wait-timeout"],
         ["down"] = ["--drop-db"],
         ["status"] = [],
         ["worker"] = ["--list", "--no-build"],
@@ -189,6 +190,10 @@ internal sealed class CliOptions
         {
             throw new CliException("Pass either --entity or --search to seed-schema, not both.");
         }
+        if (options.Command == "restart" && options.Has("--frontend") && options.Has("--no-frontend"))
+        {
+            throw new CliException("Pass either --frontend or --no-frontend to restart, not both.");
+        }
         _ = ParseEnvironmentOverrides(options);
         return options;
     }
@@ -253,6 +258,7 @@ internal sealed class CliOptions
             "seed-validate (--spec <json> | --spec-file <path> | --scenario <name>)" + common,
             "clean --yes" + common,
             "up [--worker-queue <queue-id>] [--with-billing-rules] [--frontend <path>] [--full] [--no-audit] [--feature <name>=<true|false>] [--env <KEY>=<VALUE>] [--with-migrations] [--no-build] [--detach] [--wait-timeout <seconds>]" + common,
+            "restart [--feature <name>=<true|false>] [--env <KEY>=<VALUE>] [--clear-overrides] [--build] [--with-migrations] [--worker-queue <queue-id>] [--frontend <path> | --no-frontend] [--wait-timeout <seconds>]" + json,
             "down [--drop-db]" + common,
             "status" + json,
             "worker (<queue-id> [--no-build] | --list)" + json,

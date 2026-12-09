@@ -6,7 +6,7 @@ Run the EMSmart2.0 API, SQS workers, Audit Inbox, and fixture seeder locally wit
 
 - Docker Desktop (or Docker Engine with Compose on Linux).
 - **.NET 8 SDK** (same SDK E2 already uses; no .NET 10 or Aspire CLI required).
-- Node 20 and Yarn only if you run the Angular frontend (`--frontend <path>`).
+- Node 20 (matching `.nvmrc`) and Yarn only if you run the Angular frontend (`--frontend <path>`). Installing frontend packages requires a GitHub Packages `read:packages` token in `~/.npmrc` for `@ems-management-consultants/ui`, and `--frontend` requires frontend PR #4501 (`local-full-stack` config) until merged. Set `E2_NODE_BIN` if your default `node` on `PATH` is not Node 20.
 
 ## Set up
 
@@ -18,8 +18,13 @@ Clone this repo alongside `EMSmart2.0`. Until the local runtime hooks PR (#6092)
 Optional (recommended): put `e2` on your `PATH` so you can run it straight from any E2 worktree (`--backend` is auto-detected from your current directory):
 
 ```sh
+# macOS / Linux
 ln -s "$PWD/development/e2" ~/.local/bin/e2
 ```
+
+On Windows, add `<repo>\development` to your user `PATH` so `e2` invokes `e2.cmd`.
+
+If you previously ran `EMSmart2.0`'s older `development/local-development/docker-compose.yml` (LocalStack), stop `local-development-localstack-1` first so Floci can bind port `4566`. `e2 up` automatically recreates `local-development-otel-1` if it is missing Loki port `3100`.
 
 If you run commands from the tooling root instead, copy `dev.local.example.json` to `dev.local.json` and edit `backend` (and optionally `frontend` and `database`). Relative paths start at the tooling root.
 

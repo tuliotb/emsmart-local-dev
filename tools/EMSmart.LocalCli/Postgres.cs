@@ -3,6 +3,8 @@ using System.Text.RegularExpressions;
 
 namespace EMSmart.LocalCli;
 
+internal sealed record DockerStatus(bool Available, Dictionary<string, string> ContainerPorts, string? Error);
+
 internal sealed class Postgres(ProcessRunner processes)
 {
     internal const string Container = "local-development-db-1";
@@ -59,15 +61,55 @@ internal sealed class Postgres(ProcessRunner processes)
         return true;
     }
 
+    internal static Dictionary<string, string> ParseContainerPorts(string stdout)
+    {
+        var containers = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var rawLine in stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var line = rawLine.TrimEnd('\r');
+            var tab = line.IndexOf('\t');
+            var name = (tab >= 0 ? line[..tab] : line).Trim();
+            var ports = tab >= 0 ? line[(tab + 1)..].Trim() : "";
+            if (name.Length > 0)
+            {
+                containers[name] = ports;
+            }
+        }
+        return containers;
+    }
+
+    public async Task<DockerStatus> ProbeDockerAsync()
+    {
+        try
+        {
+            var result = await processes.RunAsync(["docker", "ps", "--format", "{{.Names}}\t{{.Ports}}"], timeoutSeconds: 15);
+            if (!result.Ok)
+            {
+                return new DockerStatus(false, new Dictionary<string, string>(StringComparer.Ordinal), result.ErrorOutput.Trim());
+            }
+            return new DockerStatus(true, ParseContainerPorts(result.Stdout), null);
+        }
+        catch (CliException ex)
+        {
+            return new DockerStatus(false, new Dictionary<string, string>(StringComparer.Ordinal), ex.Message);
+        }
+    }
+
     public async Task<HashSet<string>> RunningContainersAsync()
     {
-        var result = await processes.RunAsync(["docker", "ps", "--format", "{{.Names}}"], timeoutSeconds: 15);
-        return result.Ok ? result.Stdout.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).ToHashSet() : [];
+        var status = await ProbeDockerAsync();
+        return status.Available ? status.ContainerPorts.Keys.ToHashSet(StringComparer.Ordinal) : [];
     }
 
     public async Task RequireRunningAsync()
     {
-        if (!(await RunningContainersAsync()).Contains(Container))
+        var status = await ProbeDockerAsync();
+        if (!status.Available)
+        {
+            var detail = string.IsNullOrWhiteSpace(status.Error) ? "" : $" ({Program.Tail(status.Error, 300)})";
+            throw new CliException($"Docker is not available or not running. Start Docker Desktop / Docker Engine first.{detail}");
+        }
+        if (!status.ContainerPorts.ContainsKey(Container))
         {
             throw new CliException($"{Container} is not running. Run {Doctor.StartContainersCommand} first.");
         }

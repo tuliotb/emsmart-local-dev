@@ -185,6 +185,37 @@ public class FlociAndDoctorTests
     }
 
     [Fact]
+    public void ParsesDockerContainerPortsAndDetectsLegacyComposeAndBackendIssues()
+    {
+        var ports = Postgres.ParseContainerPorts(
+            "local-development-db-1\t127.0.0.1:5433->5432/tcp\n" +
+            "local-development-localstack-1\t127.0.0.1:4566->4566/tcp\n" +
+            "local-development-otel-1\t0.0.0.0:3000->3000/tcp, 0.0.0.0:4317->4317/tcp\n");
+        var containerIssues = Doctor.FindContainerIssues(ports);
+        Assert.Equal(2, containerIssues.Length);
+        Assert.Contains(containerIssues, issue => issue.Contains("local-development-localstack-1", StringComparison.Ordinal));
+        Assert.Contains(containerIssues, issue => issue.Contains("3100", StringComparison.Ordinal));
+
+        var healthyPorts = Postgres.ParseContainerPorts(
+            "local-development-db-1\t127.0.0.1:5433->5432/tcp\n" +
+            "local-development-aws-1\t127.0.0.1:4566->4566/tcp\n" +
+            "local-development-otel-1\t127.0.0.1:3000->3000/tcp, 127.0.0.1:3100->3100/tcp\n");
+        Assert.Empty(Doctor.FindContainerIssues(healthyPorts));
+
+        using var backend = new TemporaryDirectory();
+        backend.Write(".gitmodules", "[submodule \"integration/EmsmartCommon\"]\n");
+        backend.Write("src/Infrastructure/Infrastructure.csproj", "<Project />");
+        var missingIssues = Doctor.FindBackendIssues(backend.Root);
+        Assert.Equal(2, missingIssues.Length);
+        Assert.Contains(missingIssues, issue => issue.Contains("submodule update --init --recursive", StringComparison.Ordinal));
+        Assert.Contains(missingIssues, issue => issue.Contains("PR #6092", StringComparison.Ordinal));
+
+        backend.Write("integration/EmsmartCommon/src/EMSmartCommon.csproj", "<Project />");
+        backend.Write("src/Infrastructure/LocalDevelopment/LocalDevelopmentInfrastructureServices.cs", "");
+        Assert.Empty(Doctor.FindBackendIssues(backend.Root));
+    }
+
+    [Fact]
     public void ParsesPruneCommandOptions()
     {
         var options = CliOptions.Parse(["prune", "--dry-run", "--json"]);

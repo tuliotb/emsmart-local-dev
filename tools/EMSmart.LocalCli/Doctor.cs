@@ -7,9 +7,50 @@ internal sealed record LocalProcess(string Name, int Pid);
 internal static class Doctor
 {
     internal const string StartContainersCommand = "docker compose -f development/local-development/docker-compose.yml up -d";
+    internal const string OtelContainer = "local-development-otel-1";
+    internal const string LegacyLocalStackContainer = "local-development-localstack-1";
 
     internal static readonly string[] RequiredContainers = [Postgres.Container, "local-development-cache-1",
-        "local-development-aws-1", "local-development-otel-1"];
+        "local-development-aws-1", OtelContainer];
+
+    internal static string[] FindContainerIssues(IReadOnlyDictionary<string, string> containerPorts)
+    {
+        var issues = new List<string>();
+        if (containerPorts.ContainsKey(LegacyLocalStackContainer))
+        {
+            issues.Add(
+                $"Legacy E2 container '{LegacyLocalStackContainer}' is running and holds port 4566 (conflicts with Floci). " +
+                $"Stop it first (for example: docker rm -f {LegacyLocalStackContainer}).");
+        }
+        if (containerPorts.TryGetValue(OtelContainer, out var otelPorts) &&
+            !otelPorts.Contains(":3100->", StringComparison.Ordinal))
+        {
+            issues.Add(
+                $"Container '{OtelContainer}' is not exposing Loki port 3100 (likely started from E2's older docker-compose.yml). " +
+                "Recreate it with: docker compose -f development/local-development/docker-compose.yml up -d --force-recreate otel");
+        }
+        return [.. issues];
+    }
+
+    internal static string[] FindBackendIssues(string backend)
+    {
+        var issues = new List<string>();
+        if (File.Exists(Path.Combine(backend, ".gitmodules")) &&
+            !File.Exists(Path.Combine(backend, "integration", "EmsmartCommon", "src", "EMSmartCommon.csproj")))
+        {
+            issues.Add(
+                $"Submodule integration/EmsmartCommon is not initialized in '{backend}'. " +
+                $"Run: git -C \"{backend}\" submodule update --init --recursive");
+        }
+        if (File.Exists(Path.Combine(backend, "src", "Infrastructure", "Infrastructure.csproj")) &&
+            !File.Exists(Path.Combine(backend, "src", "Infrastructure", "LocalDevelopment", "LocalDevelopmentInfrastructureServices.cs")))
+        {
+            issues.Add(
+                $"Backend '{backend}' does not include the local development runtime hooks (PR #6092). " +
+                "Check out or merge chore/local-dev-runtime-hooks before running e2 up.");
+        }
+        return [.. issues];
+    }
 
     private static readonly (string Name, Regex Command)[] _processPatterns =
     [
@@ -71,8 +112,21 @@ internal static class Doctor
     public static async Task<int> RunAsync(string db, string toolingRoot, string backend, ProcessRunner runner, Postgres postgres,
         MigrationCache cache, ConsoleOutput output)
     {
-        var running = await postgres.RunningContainersAsync();
+        var docker = await postgres.ProbeDockerAsync();
+        var running = docker.ContainerPorts.Keys.ToHashSet(StringComparer.Ordinal);
         var containers = RequiredContainers.ToDictionary(name => name, running.Contains);
+        var issues = new List<string>();
+        if (!docker.Available)
+        {
+            var detail = string.IsNullOrWhiteSpace(docker.Error) ? "" : $" ({Program.Tail(docker.Error, 200)})";
+            issues.Add($"Docker is not running. Start Docker Desktop / Docker Engine first.{detail}");
+        }
+        else
+        {
+            issues.AddRange(FindContainerIssues(docker.ContainerPorts));
+        }
+        issues.AddRange(FindBackendIssues(backend));
+
         var hashes = MigrationCache.Hashes(backend);
         var template = MigrationCache.TemplateName(hashes, skipBr: false);
         var cacheReport = new Dictionary<string, object>
@@ -83,7 +137,7 @@ internal static class Doctor
         };
         var database = new Dictionary<string, object?>();
         bool ready = false;
-        if (running.Contains(Postgres.Container))
+        if (docker.Available && running.Contains(Postgres.Container))
         {
             cacheReport["templateExists"] = await postgres.ExistsAsync(template);
             cacheReport["templateNoBrExists"] = await postgres.ExistsAsync(MigrationCache.TemplateName(hashes, skipBr: true));
@@ -96,13 +150,13 @@ internal static class Doctor
                 database["tables"] = await postgres.TableCountAsync(db);
                 database["marker"] = marker.Length == 0 ? null : marker;
                 database["migrations"] = migrations;
-                ready = containers.Values.All(up => up) && marker == Postgres.TargetMarker && migrations["e2"] > 0;
+                ready = containers.Values.All(up => up) && issues.Count == 0 && marker == Postgres.TargetMarker && migrations["e2"] > 0;
             }
         }
         else
         {
             database["exists"] = null;
-            database["error"] = $"{Postgres.Container} is not running";
+            database["error"] = docker.Available ? $"{Postgres.Container} is not running" : "Docker is not running";
         }
 
         var processes = await ReadProcessesAsync(runner);
@@ -111,7 +165,9 @@ internal static class Doctor
         {
             ["db"] = db,
             ["backend"] = backend,
+            ["dockerAvailable"] = docker.Available,
             ["containers"] = containers,
+            ["issues"] = issues,
             ["hashes"] = hashes,
             ["cache"] = cacheReport,
             ["database"] = database,
@@ -130,9 +186,17 @@ internal static class Doctor
             $"seeder: built={seeder.built} stale={seeder.stale}",
             "processes: " + (processes.Length == 0 ? "none" : string.Join(", ", processes.Select(process => $"{process.Name}:{process.Pid}")))
         };
+        foreach (var issue in issues)
+        {
+            lines.Add($"issue: {issue}");
+        }
         if (!ready)
         {
-            var next = NextStep(db, containers.Values);
+            var next = !docker.Available
+                ? $"Start Docker Desktop / Docker Engine, then run {StartContainersCommand}"
+                : issues.Count > 0
+                    ? issues[0]
+                    : NextStep(db, containers.Values);
             report["next"] = next;
             lines.Add($"ready: false -> next: {next}");
         }

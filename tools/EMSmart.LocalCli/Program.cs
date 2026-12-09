@@ -88,6 +88,13 @@ internal static class Program
                 return await new LocalStack(LocalStack.StateDirectory(), processes, output)
                     .DownAsync(options.Has("--drop-db"), new Postgres(processes), cancellationToken);
             }
+            if (options.Command == "restart")
+            {
+                return await new LocalStack(LocalStack.StateDirectory(), processes, output)
+                    .RestartAsync(options, toolingRoot,
+                        backendPath => new DotnetProjects(processes, toolingRoot, backendPath, output, cancellationToken),
+                        cancellationToken);
+            }
             if (options.Command == "status")
             {
                 return await new LocalStack(LocalStack.StateDirectory(), processes, output).StatusAsync(options.Json);
@@ -251,7 +258,7 @@ internal static class Program
 
         string[] candidates = !string.IsNullOrWhiteSpace(configuredBackend)
             ? [Path.GetFullPath(configuredBackend, toolingRoot)]
-            : [toolingRoot, Path.GetFullPath("../EMSmart2.0", toolingRoot), Path.GetFullPath("../ems2/master", toolingRoot)];
+            : [toolingRoot, Path.GetFullPath("../EMSmart2.0", toolingRoot)];
         return candidates.FirstOrDefault(path => File.Exists(Path.Combine(path, DotnetProjects.BuildTargets["api"])))
             ?? throw new CliException($"Could not find src/WebApi/WebAPI.csproj in {string.Join(", ", candidates)}. " +
                 "Run from inside an EMSmart2.0 checkout, pass --backend <path>, or create dev.local.json from dev.local.example.json.");

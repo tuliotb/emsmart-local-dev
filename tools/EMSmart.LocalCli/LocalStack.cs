@@ -9,7 +9,15 @@ namespace EMSmart.LocalCli;
 internal sealed record ServiceRecord(string Name, int Pid, string? Url, string? HealthUrl, string LogPath, string? QueueId = null);
 
 internal sealed record StackState(string Backend, string Db, DateTimeOffset StartedAt, ServiceRecord[] Services,
-    bool PublishAuditLogs = true, Dictionary<string, string>? EnvOverrides = null);
+    bool PublishAuditLogs = true, Dictionary<string, string>? EnvOverrides = null, string? FrontendPath = null);
+
+internal sealed record RestartPlan(
+    ServiceSpec[] SpecsToStart,
+    ServiceRecord[] ServicesToStop,
+    ServiceRecord[] KeptServices,
+    Dictionary<string, string> EnvOverrides,
+    bool PublishAuditLogs,
+    string? FrontendPath);
 
 internal sealed record ServiceSpec(string Name, string[] Command, string WorkingDirectory, IReadOnlyDictionary<string, string> Environment,
     int? Port, string? Url, string? HealthUrl, string? QueueId = null);
@@ -146,9 +154,13 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         return [.. specs];
     }
 
-    internal static ServiceSpec PlanFrontendSpec(string frontendPath, string? homeDir = null, Func<string, string?>? getEnv = null)
+    internal static ServiceSpec PlanFrontendSpec(
+        string frontendPath,
+        Func<string, string?>? getEnv = null,
+        Func<string, string?>? readNodeVersion = null)
     {
         var fullPath = Path.GetFullPath(frontendPath);
+        var nodeExe = ResolveNodeExecutable(fullPath, getEnv, readNodeVersion);
         var ngJs = Path.Combine(fullPath, "node_modules", "@angular", "cli", "bin", "ng.js");
         if (!File.Exists(ngJs))
         {
@@ -156,7 +168,6 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
             throw new CliException($"Could not find Angular CLI at '{ngJs}'. Run '{installHint}' in '{fullPath}' first.");
         }
 
-        var nodeExe = ResolveNodeExecutable(fullPath, homeDir, getEnv);
         var env = new Dictionary<string, string>(StringComparer.Ordinal);
         if (Path.IsPathRooted(nodeExe) && Path.GetDirectoryName(nodeExe) is { Length: > 0 } nodeDir)
         {
@@ -187,117 +198,88 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         return "npm install";
     }
 
-    internal static string ResolveNodeExecutable(string frontendPath, string? homeDir = null, Func<string, string?>? getEnv = null)
+    internal static string ResolveNodeExecutable(
+        string frontendPath,
+        Func<string, string?>? getEnv = null,
+        Func<string, string?>? readNodeVersion = null)
     {
         var env = getEnv ?? Environment.GetEnvironmentVariable;
-        var home = homeDir ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var nodeBinary = OperatingSystem.IsWindows() ? "node.exe" : "node";
+        var overrideBin = env("E2_NODE_BIN")?.Trim();
+        var nodeExe = string.IsNullOrEmpty(overrideBin) ? "node" : overrideBin;
+        if (Path.IsPathRooted(nodeExe) && !File.Exists(nodeExe))
+        {
+            throw new CliException($"E2_NODE_BIN points to '{nodeExe}', which does not exist.");
+        }
 
         var nvmrcPath = Path.Combine(frontendPath, ".nvmrc");
         var requested = File.Exists(nvmrcPath)
             ? File.ReadAllText(nvmrcPath).Trim().TrimStart('v', 'V')
             : null;
+        var expectedMajor = ParseMajorVersion(requested);
 
-        if (!string.IsNullOrWhiteSpace(requested) && !string.IsNullOrWhiteSpace(home))
+        var actual = (readNodeVersion ?? ReadNodeVersion)(nodeExe)?.Trim();
+        if (string.IsNullOrEmpty(actual))
         {
-            var fnmDirs = new[]
-            {
-                env("FNM_DIR"),
-                Path.Combine(home, ".local", "share", "fnm"),
-                Path.Combine(home, "Library", "Application Support", "fnm"),
-                Path.Combine(home, ".fnm")
-            }.Where(path => !string.IsNullOrWhiteSpace(path)).Select(path => Path.Combine(path!, "node-versions"));
-
-            foreach (var root in fnmDirs)
-            {
-                if (FindVersionedNode(root, requested, [Path.Combine("installation", "bin", nodeBinary), Path.Combine("installation", nodeBinary)]) is { } match)
-                {
-                    return match;
-                }
-            }
-
-            var nvmDirs = new[]
-            {
-                env("NVM_DIR"),
-                Path.Combine(home, ".nvm")
-            }.Where(path => !string.IsNullOrWhiteSpace(path)).Select(path => Path.Combine(path!, "versions", "node"));
-
-            foreach (var root in nvmDirs)
-            {
-                if (FindVersionedNode(root, requested, [Path.Combine("bin", nodeBinary), nodeBinary]) is { } match)
-                {
-                    return match;
-                }
-            }
-
-            var otherRoots = new[]
-            {
-                Path.Combine(home, ".local", "share", "mise", "installs", "node"),
-                Path.Combine(home, ".asdf", "installs", "nodejs")
-            };
-            foreach (var root in otherRoots)
-            {
-                if (FindVersionedNode(root, requested, [Path.Combine("bin", nodeBinary), nodeBinary]) is { } match)
-                {
-                    return match;
-                }
-            }
+            var expectedHint = expectedMajor is int m ? $"Node {m} (from .nvmrc)" : "Node.js";
+            throw new CliException($"Could not run '{nodeExe} -v'. Install {expectedHint} on PATH or set E2_NODE_BIN.");
+        }
+        if (expectedMajor is int requiredMajor && ParseMajorVersion(actual) is int actualMajor && actualMajor != requiredMajor)
+        {
+            throw new CliException(
+                $"Frontend expects Node {requiredMajor} (from .nvmrc), but '{nodeExe}' is {actual}. " +
+                "Switch versions (for example 'fnm use' or 'nvm use') or set E2_NODE_BIN.");
         }
 
-        if (!OperatingSystem.IsWindows())
-        {
-            var ambientPath = env("PATH") ?? "";
-            var inPath = ambientPath.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
-                .Any(dir => File.Exists(Path.Combine(dir, nodeBinary)));
-            if (!inPath)
-            {
-                foreach (var fallback in new[] { "/opt/homebrew/bin/node", "/usr/local/bin/node" })
-                {
-                    if (File.Exists(fallback))
-                    {
-                        return fallback;
-                    }
-                }
-            }
-        }
-
-        return "node";
+        return nodeExe;
     }
 
-    private static string? FindVersionedNode(string versionsRoot, string requested, string[] relativeCandidates)
+    internal static int? ParseMajorVersion(string? versionText)
     {
-        if (!Directory.Exists(versionsRoot))
+        if (string.IsNullOrWhiteSpace(versionText))
         {
             return null;
         }
-
-        var prefix = requested.TrimStart('v', 'V');
-        var candidates = Directory.EnumerateDirectories(versionsRoot)
-            .Select(dir => (Dir: dir, VersionText: Path.GetFileName(dir).TrimStart('v', 'V')))
-            .Where(entry =>
-                string.Equals(entry.VersionText, prefix, StringComparison.OrdinalIgnoreCase) ||
-                entry.VersionText.StartsWith(prefix + ".", StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(entry => ParseSemver(entry.VersionText))
-            .ThenByDescending(entry => entry.VersionText, StringComparer.OrdinalIgnoreCase);
-
-        foreach (var candidate in candidates)
-        {
-            foreach (var relative in relativeCandidates)
-            {
-                var full = Path.Combine(candidate.Dir, relative);
-                if (File.Exists(full))
-                {
-                    return full;
-                }
-            }
-        }
-        return null;
+        var trimmed = versionText.Trim().TrimStart('v', 'V');
+        var dot = trimmed.IndexOf('.');
+        var majorText = dot >= 0 ? trimmed[..dot] : trimmed;
+        return int.TryParse(majorText, out var major) && major > 0 ? major : null;
     }
 
-    private static Version ParseSemver(string text)
+    private static string? ReadNodeVersion(string nodeExe)
     {
-        var core = text.Split('-', '+')[0];
-        return Version.TryParse(core, out var version) ? version : new Version(0, 0, 0);
+        try
+        {
+            var start = new ProcessStartInfo(nodeExe)
+            {
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            start.ArgumentList.Add("-v");
+            using var process = Process.Start(start);
+            if (process is null)
+            {
+                return null;
+            }
+            var stdout = process.StandardOutput.ReadToEnd();
+            if (!process.WaitForExit(5000) || process.ExitCode != 0)
+            {
+                try
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+                catch
+                {
+                    // Ignore timeout cleanup errors.
+                }
+                return null;
+            }
+            return stdout.Trim();
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     public async Task<int> UpAsync(CliOptions options, string backend, string toolingRoot, Program.LocalSettings? local,
@@ -309,8 +291,13 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         AppEnvironment.ValidateFeatureOverrides(backend, envOverrides, output);
         var specs = PlanServices(options, backend, toolingRoot, db, local);
         var ports = specs.Where(s => s.Port is int).Select(s => s.Port!.Value).ToArray();
-        // Fail fast on occupied ports or an active stack before initializing a scratch DB or building projects.
+        // Fail fast on occupied ports, an active stack, or missing backend prerequisites before Docker/DB/build.
         EnsureNotRunning(ports);
+        var backendIssues = Doctor.FindBackendIssues(backend);
+        if (backendIssues.Length > 0)
+        {
+            throw new CliException(string.Join(Environment.NewLine, backendIssues));
+        }
 
         await EnsureContainersRunningAsync(toolingRoot, postgres, cancellationToken);
         var dbInitSeconds = await EnsureDatabaseInitializedAsync(options, db, postgres, database, cancellationToken);
@@ -341,17 +328,47 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
 
     private async Task EnsureContainersRunningAsync(string toolingRoot, Postgres postgres, CancellationToken cancellationToken)
     {
-        var running = await postgres.RunningContainersAsync();
-        if (Doctor.RequiredContainers.All(running.Contains))
+        var docker = await postgres.ProbeDockerAsync();
+        if (!docker.Available)
+        {
+            var detail = string.IsNullOrWhiteSpace(docker.Error) ? "" : $" ({Program.Tail(docker.Error, 300)})";
+            throw new CliException($"Docker is not running. Start Docker Desktop / Docker Engine first.{detail}");
+        }
+        if (docker.ContainerPorts.ContainsKey(Doctor.LegacyLocalStackContainer))
+        {
+            throw new CliException(
+                $"Legacy E2 container '{Doctor.LegacyLocalStackContainer}' is running and holds port 4566 (conflicts with Floci). " +
+                $"Stop it first (for example: docker rm -f {Doctor.LegacyLocalStackContainer}), then re-run e2 up.");
+        }
+
+        var otelMissingLoki = docker.ContainerPorts.TryGetValue(Doctor.OtelContainer, out var otelPorts) &&
+            !otelPorts.Contains(":3100->", StringComparison.Ordinal);
+        var allRequiredUp = Doctor.RequiredContainers.All(docker.ContainerPorts.ContainsKey);
+        if (allRequiredUp && !otelMissingLoki)
         {
             return;
         }
+
         var composeFile = Path.Combine(toolingRoot, "development", "local-development", "docker-compose.yml");
-        output.Info("Starting local Docker containers (Postgres, Redis, Floci, Grafana/Loki/Tempo)...");
-        var result = await processes.RunAsync(["docker", "compose", "-f", composeFile, "up", "-d"], toolingRoot, timeoutSeconds: 120);
-        if (!result.Ok)
+        if (!allRequiredUp)
         {
-            throw new CliException($"docker compose up failed (exit {result.ExitCode}): {Program.Tail(result.Output.Trim(), 1500)}");
+            output.Info("Starting local Docker containers (Postgres, Redis, Floci, Grafana/Loki/Tempo)...");
+            var result = await processes.RunAsync(["docker", "compose", "-f", composeFile, "up", "-d"], toolingRoot, timeoutSeconds: 120);
+            if (!result.Ok)
+            {
+                throw new CliException($"docker compose up failed (exit {result.ExitCode}): {Program.Tail(result.Output.Trim(), 1500)}");
+            }
+        }
+        if (otelMissingLoki)
+        {
+            output.Info("Recreating local-development-otel-1 from local compose to expose Loki port 3100...");
+            var recreate = await processes.RunAsync(
+                ["docker", "compose", "-f", composeFile, "up", "-d", "--force-recreate", "otel"],
+                toolingRoot, timeoutSeconds: 120);
+            if (!recreate.Ok)
+            {
+                throw new CliException($"Failed to recreate otel container with port 3100 (exit {recreate.ExitCode}): {Program.Tail(recreate.Output.Trim(), 1500)}");
+            }
         }
 
         var wait = Stopwatch.StartNew();
@@ -405,6 +422,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         var started = new List<ServiceRecord>();
         var publishAudit = specs.Any(s => s.Name == "audit-inbox");
         var storedOverrides = envOverrides.Count > 0 ? envOverrides : null;
+        var frontendPath = specs.FirstOrDefault(s => s.Name == "frontend")?.WorkingDirectory;
         try
         {
             foreach (var spec in specs)
@@ -414,7 +432,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
                 started.Add(new ServiceRecord(spec.Name, pid, spec.Url, spec.HealthUrl, logPath, spec.QueueId));
             }
 
-            var state = new StackState(Path.GetFullPath(backend), db, DateTimeOffset.UtcNow, [.. started], publishAudit, storedOverrides);
+            var state = new StackState(Path.GetFullPath(backend), db, DateTimeOffset.UtcNow, [.. started], publishAudit, storedOverrides, frontendPath);
             WriteState(state);
 
             var timeout = TimeSpan.FromSeconds(options.WaitTimeoutSeconds);
@@ -482,6 +500,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         var children = new List<(ServiceRecord Record, Process Process, StreamWriter Log)>();
         var publishAudit = specs.Any(s => s.Name == "audit-inbox");
         var storedOverrides = envOverrides.Count > 0 ? envOverrides : null;
+        var frontendPath = specs.FirstOrDefault(s => s.Name == "frontend")?.WorkingDirectory;
         var writeLock = new object();
         try
         {
@@ -501,7 +520,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
             }
 
             var records = children.Select(c => c.Record).ToArray();
-            WriteState(new StackState(Path.GetFullPath(backend), db, DateTimeOffset.UtcNow, records, publishAudit, storedOverrides));
+            WriteState(new StackState(Path.GetFullPath(backend), db, DateTimeOffset.UtcNow, records, publishAudit, storedOverrides, frontendPath));
 
             var timeout = TimeSpan.FromSeconds(options.WaitTimeoutSeconds);
             foreach (var record in records)
@@ -722,7 +741,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
 
             StopRecords([runningFrontend]);
             var remaining = state.Services.Where(s => s.Name != "frontend").ToArray();
-            WriteState(state with { Services = remaining });
+            WriteState(state with { Services = remaining, FrontendPath = null });
             var elapsed = Program.Seconds(timer);
             output.Result(new { ok = true, stopped = true, pid = runningFrontend.Pid, elapsedSeconds = elapsed },
                 $"Stopped frontend (pid {runningFrontend.Pid}) in {elapsed}s.");
@@ -731,7 +750,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
 
         if (string.IsNullOrWhiteSpace(frontendPath))
         {
-            throw new CliException("frontend requires a checkout path (for example: e2 frontend ~/dev/ems/front/aspire-local) or --stop.");
+            throw new CliException("frontend requires a checkout path (for example: e2 frontend ../EMSmart2.0-Client-Application) or --stop.");
         }
 
         // Validate node_modules and resolve Node before touching any running frontend.
@@ -767,12 +786,254 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         }
 
         var updated = state.Services.Where(s => s.Name != "frontend").Append(record).ToArray();
-        WriteState(state with { Services = updated });
+        WriteState(state with { Services = updated, FrontendPath = spec.WorkingDirectory });
 
         var elapsedSeconds = Program.Seconds(timer);
         output.Result(
             new { ok = true, url = spec.Url, pid, node = spec.Command[0], frontendPath = spec.WorkingDirectory, logPath, elapsedSeconds },
             $"Frontend ready at {spec.Url} (pid {pid}, node={spec.Command[0]}) in {elapsedSeconds}s.");
+        return 0;
+    }
+
+    internal static RestartPlan PlanRestart(
+        StackState state,
+        CliOptions options,
+        string toolingRoot,
+        Func<int, bool>? isAlive = null,
+        Func<string, string?>? readNodeVersion = null)
+    {
+        var aliveCheck = isAlive ?? IsProcessAlive;
+        var mergedOverrides = options.Has("--clear-overrides")
+            ? new Dictionary<string, string>(StringComparer.Ordinal)
+            : new Dictionary<string, string>(state.EnvOverrides ?? new Dictionary<string, string>(), StringComparer.Ordinal);
+        foreach (var (key, value) in CliOptions.ParseEnvironmentOverrides(options))
+        {
+            mergedOverrides[key] = value;
+        }
+
+        var includeAudit = state.PublishAuditLogs || state.Services.Any(s => s.Name == "audit-inbox");
+        var workerQueue = options.Value("--worker-queue") is { Length: > 0 } explicitQueue
+            ? explicitQueue
+            : state.Services.FirstOrDefault(s => s.Name == "worker-app")?.QueueId;
+        var includeBr = state.Services.Any(s => s.Name == "billing-rules-worker");
+
+        var existingFrontend = state.Services.FirstOrDefault(s => s.Name == "frontend");
+        var keepFrontend = false;
+        string? frontendPathToStart = null;
+        var finalFrontendPath = state.FrontendPath;
+
+        if (options.Has("--no-frontend"))
+        {
+            finalFrontendPath = null;
+        }
+        else if (options.Value("--frontend") is { Length: > 0 } explicitFront)
+        {
+            frontendPathToStart = Path.GetFullPath(explicitFront);
+            finalFrontendPath = frontendPathToStart;
+        }
+        else if (existingFrontend is not null && aliveCheck(existingFrontend.Pid))
+        {
+            // Frontend proxies HTTP calls to API dynamically; keep ng serve alive across backend flag flips.
+            keepFrontend = true;
+        }
+        else if (!string.IsNullOrWhiteSpace(state.FrontendPath))
+        {
+            frontendPathToStart = Path.GetFullPath(state.FrontendPath);
+            finalFrontendPath = frontendPathToStart;
+        }
+
+        var specs = new List<ServiceSpec>();
+        if (includeAudit)
+        {
+            specs.Add(new ServiceSpec(
+                "audit-inbox",
+                ["dotnet", AuditInboxDll(toolingRoot)],
+                Path.Combine(toolingRoot, "development", "audit-inbox"),
+                AppEnvironment.BuildAuditInboxEnvironment(state.Backend, state.Db),
+                AppEnvironment.AuditInboxPort,
+                AuditInboxUrl,
+                $"{AuditInboxUrl}/health"));
+        }
+
+        var apiDir = Path.Combine(state.Backend, "src", "WebApi");
+        specs.Add(new ServiceSpec(
+            "api",
+            ["dotnet", ApiDll(state.Backend)],
+            apiDir,
+            AppEnvironment.BuildAppEnvironment("api", state.Backend, apiDir, state.Db, AppEnvironment.ApiPort, includeAudit, overrides: mergedOverrides),
+            AppEnvironment.ApiPort,
+            ApiUrl,
+            $"{ApiUrl}/_health/ready"));
+
+        if (workerQueue is not null)
+        {
+            AppEnvironment.RequireValidWorkerQueue(state.Backend, state.Db, workerQueue);
+            var workerDir = Path.Combine(state.Backend, "src", "WorkerApp");
+            specs.Add(new ServiceSpec(
+                "worker-app",
+                ["dotnet", WorkerDll(state.Backend)],
+                workerDir,
+                AppEnvironment.BuildAppEnvironment("worker-app", state.Backend, workerDir, state.Db, port: null, includeAudit, workerQueue, mergedOverrides),
+                Port: null,
+                Url: null,
+                HealthUrl: null,
+                QueueId: workerQueue));
+        }
+
+        if (includeBr)
+        {
+            var brDir = Path.Combine(state.Backend, "src", "BillingRules", "BillingRules.WorkerApp");
+            specs.Add(new ServiceSpec(
+                "billing-rules-worker",
+                ["dotnet", BillingRulesDll(state.Backend)],
+                brDir,
+                AppEnvironment.BuildAppEnvironment("billing-rules-worker", state.Backend, brDir, state.Db, AppEnvironment.BillingRulesPort, includeAudit, overrides: mergedOverrides),
+                AppEnvironment.BillingRulesPort,
+                BillingRulesUrl,
+                $"{BillingRulesUrl}/_health/ready"));
+        }
+
+        if (frontendPathToStart is not null)
+        {
+            specs.Add(PlanFrontendSpec(frontendPathToStart, readNodeVersion: readNodeVersion));
+        }
+
+        var kept = keepFrontend && existingFrontend is not null ? new[] { existingFrontend } : [];
+        var toStop = keepFrontend && existingFrontend is not null
+            ? state.Services.Where(s => s.Name != "frontend").ToArray()
+            : state.Services;
+
+        return new RestartPlan([.. specs], toStop, kept, mergedOverrides, includeAudit, finalFrontendPath);
+    }
+
+    public async Task<int> RestartAsync(CliOptions options, string toolingRoot, Func<string, DotnetProjects> createProjects,
+        CancellationToken cancellationToken)
+    {
+        using var stackLock = Lock();
+        var totalTimer = Stopwatch.StartNew();
+        var state = ReadState() ?? throw new CliException("No local stack is running. Start one first with e2 up --detach.");
+        var plan = PlanRestart(state, options, toolingRoot);
+        AppEnvironment.ValidateFeatureOverrides(state.Backend, plan.EnvOverrides, output);
+
+        var buildRequested = options.Has("--build");
+        if (!buildRequested)
+        {
+            foreach (var spec in plan.SpecsToStart.Where(s => s.Command[0] == "dotnet"))
+            {
+                var dll = spec.Command[1];
+                if (!File.Exists(dll))
+                {
+                    throw new CliException($"Missing built assembly '{dll}'. Re-run with --build.");
+                }
+            }
+        }
+
+        var stopPorts = plan.ServicesToStop
+            .Where(s => s.Url is not null)
+            .Select(s => new Uri(s.Url!).Port)
+            .Distinct()
+            .ToArray();
+        StopRecords(plan.ServicesToStop);
+
+        var releaseWait = Stopwatch.StartNew();
+        while (stopPorts.Length > 0 && _portsInUse(stopPorts) && releaseWait.Elapsed < TimeSpan.FromSeconds(10))
+        {
+            await Task.Delay(_pollInterval, cancellationToken);
+        }
+
+        var startPorts = plan.SpecsToStart.Where(s => s.Port is int).Select(s => s.Port!.Value).ToArray();
+        if (startPorts.Length > 0 && _portsInUse(startPorts))
+        {
+            throw new CliException(BuildPortConflictMessage(startPorts));
+        }
+
+        var buildSeconds = 0.0;
+        if (buildRequested)
+        {
+            var buildTimer = Stopwatch.StartNew();
+            var buildArgs = options.Has("--with-migrations") ? new[] { "up", "--with-migrations" } : new[] { "up" };
+            var projects = createProjects(state.Backend);
+            await projects.PreBuildForUpAsync(CliOptions.Parse(buildArgs), plan.SpecsToStart.Select(s => s.Name).ToArray());
+            buildSeconds = Program.Seconds(buildTimer);
+        }
+
+        Directory.CreateDirectory(_logsDirectory);
+        var readyTimer = Stopwatch.StartNew();
+        var started = new List<ServiceRecord>();
+        var storedOverrides = plan.EnvOverrides.Count > 0 ? plan.EnvOverrides : null;
+        try
+        {
+            foreach (var spec in plan.SpecsToStart)
+            {
+                var logPath = LogPathFor(spec.Name);
+                var pid = StartDetachedProcess(spec, logPath);
+                started.Add(new ServiceRecord(spec.Name, pid, spec.Url, spec.HealthUrl, logPath, spec.QueueId));
+            }
+
+            var allServices = started.Concat(plan.KeptServices).ToArray();
+            WriteState(new StackState(state.Backend, state.Db, DateTimeOffset.UtcNow, allServices,
+                plan.PublishAuditLogs, storedOverrides, plan.FrontendPath));
+
+            foreach (var record in started)
+            {
+                var timeoutSeconds = record.Name == "frontend" && !options.Has("--wait-timeout")
+                    ? Math.Max(options.WaitTimeoutSeconds, 120)
+                    : options.WaitTimeoutSeconds;
+                if (record.HealthUrl is not null)
+                {
+                    await WaitForHttpReadyAsync(record, TimeSpan.FromSeconds(timeoutSeconds), cancellationToken);
+                }
+                else
+                {
+                    await WaitForAliveAsync(record, TimeSpan.FromMilliseconds(1500), cancellationToken);
+                }
+            }
+        }
+        catch
+        {
+            StopRecords(started);
+            if (plan.KeptServices.Length > 0)
+            {
+                WriteState(state with { Services = plan.KeptServices });
+            }
+            else
+            {
+                File.Delete(_statePath);
+            }
+            throw;
+        }
+
+        var readySeconds = Program.Seconds(readyTimer);
+        var totalSeconds = Program.Seconds(totalTimer);
+        var combined = started.Concat(plan.KeptServices).ToArray();
+        var api = combined.First(s => s.Name == "api");
+        var worker = combined.FirstOrDefault(s => s.Name == "worker-app");
+        var audit = combined.FirstOrDefault(s => s.Name == "audit-inbox");
+        var frontend = combined.FirstOrDefault(s => s.Name == "frontend");
+        var keptNames = plan.KeptServices.Select(s => s.Name).ToArray();
+        var summary = $"Restarted {started.Count} service(s) in {totalSeconds}s (db={state.Db}" +
+            (worker is not null ? $", worker={worker.QueueId}" : "") +
+            (keptNames.Length > 0 ? $", kept={string.Join(",", keptNames)}" : "") +
+            (storedOverrides is not null ? $", overrides={storedOverrides.Count}" : "") +
+            ").";
+        output.Result(new
+        {
+            ok = true,
+            restarted = true,
+            url = api.Url,
+            swaggerUrl = $"{api.Url}/v1/swagger/specification.json",
+            auditUrl = audit?.Url,
+            frontendUrl = frontend?.Url,
+            db = state.Db,
+            backend = state.Backend,
+            workerQueue = worker?.QueueId,
+            keptServices = keptNames,
+            readySeconds,
+            totalSeconds,
+            buildSeconds,
+            envOverrides = storedOverrides,
+            services = combined.Select(s => new { s.Name, s.Pid, s.Url, s.QueueId, s.LogPath })
+        }, summary);
         return 0;
     }
 
@@ -828,7 +1089,7 @@ internal sealed class LocalStack(string stateDirectory, ProcessRunner processes,
         if (live.Length > 0)
         {
             var servicesSummary = string.Join(", ", live.Select(s => $"{s.Name}:{s.Pid}"));
-            throw new CliException($"A local stack is already running (db={previous!.Db}, services: {servicesSummary}). Run e2 down first, or reuse the running stack.");
+            throw new CliException($"A local stack is already running (db={previous!.Db}, services: {servicesSummary}). Run e2 restart to apply new flags/builds, e2 down first, or reuse the running stack.");
         }
         if (_portsInUse(ports))
         {

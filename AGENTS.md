@@ -16,11 +16,12 @@ Replace `<db>` and `<Name>` before running commands.
 | Command | Use |
 | --- | --- |
 | `e2 up --db <db> [--worker-queue <queue-id>] [--with-billing-rules] [--feature <name>=<true\|false>] [--env <KEY>=<VALUE>] [--frontend <path>] [--full] [--no-audit] --detach --json` | Auto-start Docker containers, auto-init missing scratch DB (first run per migration set builds a cached migration bundle and can take ~2-3m; stderr reports each phase), pre-build targets (`--no-build` to skip), start `api` + `audit-inbox` (and optional services), and wait for readiness. |
+| `e2 restart [--feature <name>=<true\|false>] [--env <KEY>=<VALUE>] [--clear-overrides] [--build] [--worker-queue <queue-id>] [--frontend <path> \| --no-frontend] --json` | Restart backend services in place (keeping DB and live frontend intact, `--no-build` by default) while merging feature/env overrides. |
 | `e2 seed-schema [--entity <Name> \| --search <text>] --json` | Search EF entity/table names (`--search`) or inspect EF fields (`PascalCase`), SQL column names (`snake_case`), relations, and enum values (`--entity`) before writing a fixture or query. |
 | `e2 seed --db <db> --spec-file fixture.json --json` | Seed a declarative `camelCase` fixture (`key` <= 22 chars; with encounters, `SEED-SPEC-<key>:<encounterKey>` <= 32 chars total so `key` + `encounterKey` <= 21; `provider` and `payor` accept either a string name shorthand like `"MEDICARE"` or an object with `properties`; encounters support `status`, ordered `payors`, `charges` with optional `key`/`status`, and `credits` with `chargeKey`/`denialCodes`) or a checked-in scenario with `--scenario <name>` (`e2 seed-list` shows them: `basic`, `dev-default`, `billing-workflow`, `mileage-reconciliation`). Every run first ensures baseline lookups (levels of service, track and steps, payor types, payors, HCPCS codes, diagnoses). Check `succeeded`, `persisted`, `entities.*`, and `entities.createdIds` in the JSON report. |
 | `e2 status [--json]` | Show live service PIDs, health, URLs, active env overrides, worker queue, unmanaged port listeners, and log paths. |
 | `e2 worker <queue-id> [--no-build] [--json]` / `e2 worker --list` | Pre-build `worker` (`--no-build` to skip) and live-switch `worker-app` to another SQS queue without restarting `api`, or list valid queue IDs. |
-| `e2 frontend <path> [--wait-timeout <sec>] [--json]` / `e2 frontend --stop` | Attach, switch, or stop the Angular frontend (`local-full-stack`, auto-resolving Node from `.nvmrc`) against a running stack without restarting `api` or `worker-app`. |
+| `e2 frontend <path> [--wait-timeout <sec>] [--json]` / `e2 frontend --stop` | Attach, switch, or stop the Angular frontend (`local-full-stack`, verifying Node matches `.nvmrc` or `E2_NODE_BIN`) against a running stack without restarting `api` or `worker-app`. |
 | `e2 logs [--service api\|worker-app\|all] [--trace-id <id>] [--grep <text>] [-i\|--ignore-case] [--exclude <text>] [--level <lvl>] [--db <db>] [--all-sessions] [--console] [--json]` | Inspect structured, deduplicated Loki logs (auto-scoped to the active stack's DB and start time; reports `truncated`), or pass `--console` to tail local process stdout/stderr (available live and after `e2 down`). |
 | `e2 traces [--service WebApi] [--grep <text>] [--trace-id <id>] [--all-sessions] [--all-spans] [--json]` | Find Tempo traces (auto-scoped to active session start and server spans to filter out Floci/Loki client noise) or inspect spans (human output includes HTTP status, SQL statement preview, and exception details). |
 | `e2 sql --db <db> --query "SELECT ..." --json` | Query Postgres in a read-only transaction (tables and columns are `snake_case`; enums are native Postgres text values). |
@@ -51,7 +52,7 @@ Run these checks with the .NET 8 SDK (the Seeder tests also need Docker):
 ```sh
 dotnet test tests/LocalCli.UnitTests/LocalCli.UnitTests.csproj
 dotnet test development/audit-inbox.tests/AuditInbox.Tests.csproj
-dotnet test tests/Seeder.IntegrationTests/Seeder.IntegrationTests.csproj -p:EmsmartBackendRoot=<absolute-backend-path> -p:SkipMigrations=true
+dotnet test tests/Seeder.IntegrationTests/Seeder.IntegrationTests.csproj -p:EmsmartBackendRoot=<absolute-backend-path>
 ```
 
 For end-to-end fixture creation, smoke testing, worker checks, and teardown steps, load [local-development](.agents/skills/local-development/SKILL.md).
