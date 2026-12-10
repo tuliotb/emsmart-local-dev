@@ -354,6 +354,7 @@ internal sealed class DotnetProjects(ProcessRunner processes, string toolingRoot
                 {
                     ConfigureDotnet(start);
                     start.Environment["EMSEEDER_CONNECTION"] = Postgres.ConnectionString(options.Database);
+                    start.Environment["EMSEEDER_VIA_E2"] = "1";
                     var indexPath = Path.Combine(toolingRoot, SeederSchemaIndex);
                     if (options.Command == "seed-schema" &&
                         File.GetLastWriteTimeUtc(indexPath) >= File.GetLastWriteTimeUtc(Path.Combine(toolingRoot, SeederDll)))

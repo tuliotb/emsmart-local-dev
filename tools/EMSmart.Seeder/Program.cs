@@ -119,7 +119,9 @@ public static class Program
             output.WriteLine($"  {scenario.name,-24} {scenario.description}");
         }
         output.WriteLine();
-        output.WriteLine("Run one with 'run --scenario <name>'. Write your own with 'run --spec-file <path>' (see 'schema').");
+        output.WriteLine(Environment.GetEnvironmentVariable("EMSEEDER_VIA_E2") == "1"
+            ? "Run one with 'e2 seed --scenario <name>'. Write your own with 'e2 seed --spec-file <path>' (see 'e2 seed-schema')."
+            : "Run one with 'run --scenario <name>'. Write your own with 'run --spec-file <path>' (see 'schema').");
         return 0;
     }
 
