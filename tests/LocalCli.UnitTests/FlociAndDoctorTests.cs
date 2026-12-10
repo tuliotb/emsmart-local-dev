@@ -56,6 +56,17 @@ public class FlociAndDoctorTests
     }
 
     [Fact]
+    public void LauncherIsRelativeOnlyInsideTheToolingCheckout()
+    {
+        using var tooling = new TemporaryDirectory();
+        tooling.Write(Path.Combine("development", OperatingSystem.IsWindows() ? "e2.cmd" : "e2"), "");
+        using var backend = new TemporaryDirectory();
+
+        Assert.Equal(OperatingSystem.IsWindows() ? @".\development\e2.cmd" : "./development/e2", Program.LauncherFor(tooling.Root));
+        Assert.Equal("e2", Program.LauncherFor(backend.Root));
+    }
+
+    [Fact]
     public void QueueNamesAreScopedDeduplicatedAndKeepFifoSuffixes()
     {
         Assert.Equal("local-a51146d38077-", Floci.QueuePrefix("lab"));

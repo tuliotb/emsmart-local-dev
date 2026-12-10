@@ -31,7 +31,16 @@ internal sealed class ConsoleOutput(bool json, TextWriter output, TextWriter err
 
 internal static class Program
 {
-    internal static string Launcher => OperatingSystem.IsWindows() ? @".\development\e2.cmd" : "./development/e2";
+    internal static string Launcher => LauncherFor(Directory.GetCurrentDirectory());
+
+    // The relative script only works from the tooling checkout; anywhere else (an E2 checkout) e2 is on PATH.
+    internal static string LauncherFor(string currentDirectory)
+    {
+        var script = OperatingSystem.IsWindows() ? "e2.cmd" : "e2";
+        return File.Exists(Path.Combine(currentDirectory, "development", script))
+            ? OperatingSystem.IsWindows() ? @".\development\e2.cmd" : "./development/e2"
+            : "e2";
+    }
 
     public static async Task<int> Main(string[] args)
     {
