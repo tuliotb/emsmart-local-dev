@@ -5,7 +5,7 @@ Run the EMSmart2.0 API, SQS workers, Audit Inbox, and fixture seeder locally wit
 ## Prerequisites
 
 - Docker Desktop (or Docker Engine with Compose on Linux).
-- **.NET 8 SDK** (same SDK E2 already uses; no .NET 10 or Aspire CLI required).
+- **.NET 8 SDK**, the same SDK E2 already uses.
 - Node 20 (matching `.nvmrc`) and Yarn only if you run the Angular frontend (`--frontend <path>`). Installing frontend packages requires a GitHub Packages `read:packages` token in `~/.npmrc` for `@ems-management-consultants/ui`, and `--frontend` requires frontend PR #4501 (`local-full-stack` config) until merged. Set `E2_NODE_BIN` if your default `node` on `PATH` is not Node 20.
 
 ## Set up
