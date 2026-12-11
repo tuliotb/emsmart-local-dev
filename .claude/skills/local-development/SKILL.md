@@ -27,4 +27,12 @@ Run `e2` directly from inside any E2 worktree if `development/e2` is on `PATH` (
 
 Known local gaps: exports fail in the worker (the admin portal permission check needs a secret that isn't provisioned), and the app's History > Audit Log returns 502 (the audit log service points at a closed local port). Verify audit rows with `e2 audit` instead, and report these as local limits, not bugs in the branch.
 
+Billing Rules locally:
+
+- Start with `--with-billing-rules`. The Billing Rules worker fills the rule catalog (`billing_rules.rule`, `billing_rules.rule_trigger`) on each start.
+- E2 enqueues a trigger only for providers that enable it. Add one row per trigger to the fixture: `{ "type": "ProviderBillingRuleConfiguration", "linkTo": "provider", "values": { "RuleType": "Post_Eligibility", "IsEnabled": true } }`.
+- Post_Eligibility fires for a `New` encounter when a user whose name starts with `eligibility-checker` posts a note in category `Eligibility Verification` through `POST /v1/encounter-note` (`{"encounter_id": <id>, "encounter_note_category_id": <id>, "note": "Eligible: NO"}`). Set that user with `e2 restart --env LocalDevelopment__Identity__DisplayName=eligibility-checker-local`. Rules read the latest such note; BLS/ALS needs `Eligible: NO`, because `Eligible: YES` means active insurance.
+- Read results in `encounter_billing_rules_result_v2` (one row per run) and `billing_rules.billing_rule_evaluation` (BLS/ALS decisions, with `outcome`, `failed_condition`, and `is_shadow`). Post_Eligibility runs are shadow-only, so they never change the encounter, unless you pass `--feature billing_rules_post_eligibility_live=true`.
+- The hospital and membership databases are off locally, so BLS/ALS `hospital_data_present` never finds data. To test the case where it does, restart with `--env LocalDevelopment__ExternalSourceDataEncounterIds=<id>[,<id>...]`.
+
 Follow [AGENTS.md](../../../AGENTS.md) for safety rules and feature-flag hot reload.
