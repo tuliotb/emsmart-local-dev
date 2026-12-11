@@ -121,7 +121,9 @@ internal static class AppEnvironment
             ["LocalDevelopment__PublishAuditLogs"] = publishAuditLogs ? "true" : "false",
             ["LocalDevelopment__Identity__DisplayName"] = "Local Developer",
             ["LocalE2E__ApplyMigrations"] = "false",
-            ["LocalE2E__SeedBillingRulesMetadata"] = "false",
+            // Only the Billing Rules worker reads this. Its seeding skips rules and triggers that
+            // already exist, so each start adds rules new to the backend without touching edits.
+            ["LocalE2E__SeedBillingRulesMetadata"] = serviceName == "billing-rules-worker" ? "true" : "false",
             ["FeatureManagement__Enabled"] = "false",
             ["FeatureFlags__enable_gps_coordinates"] = "true",
             ["FeatureFlags__enable_tlo_eligibility_processing"] = "false",

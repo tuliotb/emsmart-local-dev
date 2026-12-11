@@ -58,6 +58,13 @@ public class LocalStackTests
             port: null, publishAuditLogs: true, workerQueueId: "encounter-import-queue");
         Assert.Equal("encounter-import-queue", workerEnv["QueueMessageTransport__queueId"]);
         Assert.Equal("1", workerEnv["QueueManager__queues__0__Configuration__PoolingMaxTimeout"]);
+        Assert.Equal("false", workerEnv["LocalE2E__SeedBillingRulesMetadata"]);
+        Assert.Equal("false", env["LocalE2E__SeedBillingRulesMetadata"]);
+
+        var billingRulesEnv = AppEnvironment.BuildAppEnvironment(
+            "billing-rules-worker", backend.Root, Path.Combine(backend.Root, "src", "BillingRules", "BillingRules.WorkerApp"),
+            "am21776-local", AppEnvironment.BillingRulesPort);
+        Assert.Equal("true", billingRulesEnv["LocalE2E__SeedBillingRulesMetadata"]);
     }
 
     [Fact]
