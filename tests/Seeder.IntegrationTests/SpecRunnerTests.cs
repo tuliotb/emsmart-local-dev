@@ -46,6 +46,33 @@ public sealed class SpecRunnerTests(PostgresFixture postgres)
         """;
 
     [Fact]
+    public async Task NewProvidersGetEveryBillingRuleTriggerEnabledUnlessTheFixtureConfiguresIt()
+    {
+        const string spec = """
+            {
+              "key": "runner-br-triggers",
+              "provider": { "name": "Runner Trigger EMS" },
+              "encounters": [{ "key": "a" }],
+              "entities": [{ "type": "ProviderBillingRuleConfiguration", "linkTo": "provider", "values": { "RuleType": "Post_Approval", "IsEnabled": false } }]
+            }
+            """;
+
+        var report = await postgres.RunAsync(spec);
+
+        Assert.True(report.Succeeded, report.Error?.ToString());
+        await postgres.QueryAsync(async db =>
+        {
+            var providerId = await db.Providers.Where(row => row.DisplayName == "Runner Trigger EMS").Select(row => row.Id).SingleAsync();
+            var configured = await db.ProviderBillingRuleConfigurations.Where(row => row.ProviderId == providerId)
+                .ToDictionaryAsync(row => row.RuleType, row => row.IsEnabled);
+            Assert.Equal(Enum.GetValues<EncounterBillingRuleType>().Order(), configured.Keys.Order());
+            Assert.False(configured[EncounterBillingRuleType.Post_Approval]);
+            Assert.All(configured.Where(pair => pair.Key != EncounterBillingRuleType.Post_Approval), pair => Assert.True(pair.Value));
+            return 0;
+        });
+    }
+
+    [Fact]
     public async Task UpsertCreatesTheWholeEncounterGraphAndReusesItOnRerun()
     {
         var first = await postgres.RunAsync(FullSpec);

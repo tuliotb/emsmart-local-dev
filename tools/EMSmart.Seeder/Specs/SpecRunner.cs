@@ -27,6 +27,7 @@ public sealed class SpecRunner
 
     private readonly SeedContext _context;
     private readonly SeedSpec _spec;
+    private readonly HashSet<int> _createdProviderIds = [];
     private readonly ModelGraphEngine _engine;
     private readonly Dictionary<PatientSpec, Patient> _patients = new();
     private readonly string _runKey;
@@ -289,7 +290,35 @@ public sealed class SpecRunner
                 links.Add(key, row);
             }
         }
+
+        await EnableBillingRuleTriggersAsync(ct);
         return links;
+    }
+
+    /// <summary>
+    /// E2 starts no Billing Rules trigger for a provider without an enabled configuration row. Providers this
+    /// run created get every trigger type the fixture's own entities didn't configure, enabled.
+    /// </summary>
+    private async Task EnableBillingRuleTriggersAsync(CancellationToken ct)
+    {
+        foreach (var providerId in _createdProviderIds)
+        {
+            var configured = await _context.Db.ProviderBillingRuleConfigurations.Where(row => row.ProviderId == providerId)
+                .Select(row => row.RuleType).ToListAsync(ct);
+            foreach (var ruleType in Enum.GetValues<EncounterBillingRuleType>().Except(configured))
+            {
+                await _engine.InsertAsync(new ProviderBillingRuleConfiguration
+                {
+                    ProviderId = providerId,
+                    RuleType = ruleType,
+                    IsEnabled = true,
+                    CreatedAtTimestamp = Now,
+                    UpdatedAtTimestamp = Now,
+                    CreatedByUserName = "Local Seeder",
+                    UpdatedByUserName = "Local Seeder"
+                }, ct: ct);
+            }
+        }
     }
 
     /// <summary>
@@ -626,6 +655,7 @@ public sealed class SpecRunner
                 DefaultTaxonomyId = await _context.Db.TaxonomyCodes.Where(row => row.Code == "341600000X").Select(row => (int?)row.Id).FirstOrDefaultAsync(ct),
                 EpcrId = await _context.Db.EPcrVendors.OrderBy(row => row.Id).Select(row => (int?)row.Id).FirstOrDefaultAsync(ct)
             }, fixture.Properties, ct);
+            _createdProviderIds.Add(provider.Id);
         }
         else if (fixture.Properties is { Count: > 0 })
         {
