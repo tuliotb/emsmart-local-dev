@@ -115,7 +115,9 @@ public static class BaselineLookups
         foreach (var (name, type) in new[]
                  {
                      ("General", EncounterNoteCategoryType.Encounter_Note), ("Billing", EncounterNoteCategoryType.Billing_Message),
-                     ("Clinical", EncounterNoteCategoryType.EMS_Service_Comment)
+                     ("Clinical", EncounterNoteCategoryType.EMS_Service_Comment),
+                     // E2's Post_Eligibility trigger and Billing Rules eligibility facts match this exact name.
+                     ("Eligibility Verification", EncounterNoteCategoryType.Encounter_Note)
                  })
         {
             await Ensure<EncounterNoteCategory>(row => row.Name == name,

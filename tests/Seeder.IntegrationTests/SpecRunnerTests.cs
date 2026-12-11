@@ -68,6 +68,7 @@ public sealed class SpecRunnerTests(PostgresFixture postgres)
                 .SingleAsync(row => row.LegacyAccountId == "SEED-SPEC-runner-full:a");
             // E2 skips Billing Rules for any legacy system other than EMSmart1, so seeded encounters leave it null.
             Assert.Null(encounter.LegacySystem);
+            Assert.True(await db.EncounterNoteCategories.AnyAsync(row => row.Name == "Eligibility Verification"));
             Assert.Equal(EncounterStatus.Approved, encounter.Status);
             Assert.NotNull(encounter.ApprovedDateTime);
             Assert.Equal(DateTimeKind.Unspecified, encounter.CreateTimestamp!.Value.Kind);
