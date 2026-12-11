@@ -18,7 +18,12 @@ namespace EMSmart.Seeder.Specs;
 /// </summary>
 public sealed class SpecRunner
 {
-    public const string SeedLegacySystem = "EMSmart.Seeder";
+    /// <summary>
+    /// The legacy system older Seeder versions stamped on encounters. E2 skips Billing Rules for any
+    /// legacy system other than EMSmart1, so seeded encounters now leave it null and are recognized by
+    /// their <c>SEED-SPEC-</c> legacy account ID alone. Reused encounters still carrying it are cleared.
+    /// </summary>
+    internal const string FormerSeedLegacySystem = "EMSmart.Seeder";
 
     private readonly SeedContext _context;
     private readonly SeedSpec _spec;
@@ -189,7 +194,7 @@ public sealed class SpecRunner
         var prefix = IdentityPrefix;
         var childPrefix = prefix + SpecValidator.IdentitySeparator;
         var owned = await _context.Db.Encounters
-            .Where(row => row.LegacySystem == SeedLegacySystem && row.LegacyAccountId != null &&
+            .Where(row => row.LegacyAccountId != null &&
                 (row.LegacyAccountId == prefix || row.LegacyAccountId.StartsWith(childPrefix)))
             .Select(row => new { row.Id, row.PatientId })
             .ToListAsync(ct);
@@ -212,13 +217,18 @@ public sealed class SpecRunner
             var patientSpec = Merge(_spec.Patient, fixture.Patient);
             var existing = await _context.Db.Encounters.Include(row => row.Patient).Include(row => row.Provider)
                 .Include(row => row.PrimaryPayor)
-                .SingleOrDefaultAsync(row => row.LegacySystem == SeedLegacySystem && row.LegacyAccountId == identity, ct);
+                .SingleOrDefaultAsync(row => row.LegacyAccountId == identity, ct);
             if (existing?.Patient is { } existingPatient)
             {
                 _patients.TryAdd(patientSpec, existingPatient);
             }
             if (existing is not null)
             {
+                if (existing.LegacySystem == FormerSeedLegacySystem)
+                {
+                    existing.LegacySystem = null;
+                    await _context.Db.SaveChangesAsync(ct);
+                }
                 await ApplyReusedOverridesAsync(existing, fixture, ct);
             }
 
@@ -385,7 +395,6 @@ public sealed class SpecRunner
             StepId = stepId,
             LevelOfServiceId = level.Id,
             ResponseTypeId = response.Id,
-            LegacySystem = SeedLegacySystem,
             LegacyAccountId = identity,
             EncounterNumber = fixture.EncounterNumber ?? $"{serviceDate.Year % 100:00}-E{hash % 1_000_000:000000}",
             EncounterSequence = await NextSequenceAsync(serviceDate, (int)(hash % 100_000) + 1, ct),

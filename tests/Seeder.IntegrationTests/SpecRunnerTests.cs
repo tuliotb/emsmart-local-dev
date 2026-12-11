@@ -66,7 +66,8 @@ public sealed class SpecRunnerTests(PostgresFixture postgres)
         {
             var encounter = await db.Encounters.Include(row => row.Provider).Include(row => row.PrimaryPayor)
                 .SingleAsync(row => row.LegacyAccountId == "SEED-SPEC-runner-full:a");
-            Assert.Equal(SpecRunner.SeedLegacySystem, encounter.LegacySystem);
+            // E2 skips Billing Rules for any legacy system other than EMSmart1, so seeded encounters leave it null.
+            Assert.Null(encounter.LegacySystem);
             Assert.Equal(EncounterStatus.Approved, encounter.Status);
             Assert.NotNull(encounter.ApprovedDateTime);
             Assert.Equal(DateTimeKind.Unspecified, encounter.CreateTimestamp!.Value.Kind);
@@ -150,6 +151,26 @@ public sealed class SpecRunnerTests(PostgresFixture postgres)
         Assert.Equal(1, second.Reused);
         Assert.Equal(1, second.Metrics["EncountersReused"]);
         Assert.Equal(before, await CountRowsAsync());
+    }
+
+    [Fact]
+    public async Task ReuseAndResetStillFindEncountersFromOlderSeederVersions()
+    {
+        const string spec = """{"key":"runner-former","encounters":[{"status":"New"}]}""";
+        Assert.True((await postgres.RunAsync(spec)).Succeeded);
+        await MarkAsFormerSeederEncounterAsync("SEED-SPEC-runner-former");
+
+        var rerun = await postgres.RunAsync(spec);
+        Assert.True(rerun.Succeeded, rerun.Error?.ToString());
+        Assert.Equal(1, rerun.Reused);
+        Assert.Null(await postgres.QueryAsync(db => db.Encounters.Where(row => row.LegacyAccountId == "SEED-SPEC-runner-former")
+            .Select(row => row.LegacySystem).SingleAsync()));
+
+        await MarkAsFormerSeederEncounterAsync("SEED-SPEC-runner-former");
+        var formerId = Assert.Single(await OwnedEncounterIdsAsync("SEED-SPEC-runner-former"));
+        var reset = await postgres.RunAsync(spec, SeedRunMode.ResetScenario);
+        Assert.True(reset.Succeeded, reset.Error?.ToString());
+        Assert.NotEqual(formerId, Assert.Single(await OwnedEncounterIdsAsync("SEED-SPEC-runner-former")));
     }
 
     [Fact]
@@ -666,6 +687,12 @@ public sealed class SpecRunnerTests(PostgresFixture postgres)
             return 0;
         });
     }
+
+    private Task<int> MarkAsFormerSeederEncounterAsync(string identity) => postgres.QueryAsync(async db =>
+    {
+        (await db.Encounters.SingleAsync(row => row.LegacyAccountId == identity)).LegacySystem = SpecRunner.FormerSeedLegacySystem;
+        return await db.SaveChangesAsync();
+    });
 
     private Task<int[]> OwnedEncounterIdsAsync(string prefix) => postgres.QueryAsync(db => db.Encounters
         .Where(row => row.LegacyAccountId == prefix || row.LegacyAccountId!.StartsWith(prefix + ":"))
