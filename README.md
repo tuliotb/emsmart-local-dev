@@ -21,8 +21,6 @@ Dashed arrows show what the CLI can start. Solid arrows show how data moves.
   <img src="docs/local-stack-light.png" alt="The Angular frontend calls the E2 API, which shares a local PostgreSQL database with the Seeder, uses Redis, sends logs and traces to Grafana, and publishes SQS messages for workers and the Audit Inbox.">
 </picture>
 
-To follow a single workflow, open [docs/local-stack.html](docs/local-stack.html) in a browser from your checkout. Select **Audit a change**, for example, to see how an edit reaches the Audit Inbox.
-
 ## Using E2 with an AI agent
 
 ### One-time setup
