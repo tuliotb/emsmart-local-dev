@@ -1,0 +1,393 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>How local E2 services connect</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --surface: #ffffff;
+        --text: #112f3d;
+        --muted: #425c69;
+        --line: #32887c;
+        --label: #24595b;
+        --tint: #e4f6f2;
+        --accent: #057568;
+        --on-accent: #ffffff;
+        --terminal: #0e3c46;
+        --border: #bbd4d1;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --surface: #0d1117;
+          --text: #f0f6fc;
+          --muted: #afbdcb;
+          --line: #5bbfaf;
+          --label: #a7e9dc;
+          --tint: #13352f;
+          --accent: #65e0c2;
+          --on-accent: #092c2a;
+          --terminal: #d0e5f3;
+          --border: #354554;
+        }
+      }
+      body {
+        font-family: "Ubuntu Sans", "Segoe UI", Arial, sans-serif;
+        color: var(--text);
+        background: var(--surface);
+        margin: 0;
+      }
+      main {
+        max-width: 900px;
+        margin: auto;
+        padding: clamp(12px, 3vw, 36px);
+      }
+      nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      button {
+        font: inherit;
+        font-weight: 550;
+        font-size: 15px;
+        padding: 8px 12px;
+        border: 1px solid var(--border);
+        color: inherit;
+        background: transparent;
+        cursor: pointer;
+        border-radius: 8px;
+      }
+      button:hover {
+        background: var(--tint);
+      }
+      button[aria-pressed="true"] {
+        background: var(--accent);
+        color: var(--on-accent);
+        border-color: var(--accent);
+      }
+      button:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+      p {
+        font-size: 16px;
+        line-height: 1.5;
+        min-height: 3em;
+        margin: 14px 0 0;
+      }
+      .diagram {
+        overflow: auto;
+      }
+      svg {
+        display: block;
+        width: 100%;
+        min-width: 620px;
+        height: auto;
+      }
+      svg text {
+        text-anchor: middle;
+        fill: var(--text);
+      }
+      .name {
+        font-size: 24px;
+        font-weight: 700;
+        letter-spacing: -0.3px;
+      }
+      .detail {
+        font-size: 19px;
+        fill: var(--muted);
+      }
+      .verb {
+        font-size: 19px;
+        font-weight: 530;
+        fill: var(--label);
+      }
+      .surface {
+        fill: var(--surface);
+      }
+      .flow {
+        stroke: var(--line);
+        stroke-width: 2.4;
+        fill: none;
+        stroke-linecap: round;
+        marker-end: url(#tip);
+      }
+      .tip {
+        fill: var(--line);
+      }
+      [data-id] > circle {
+        fill: var(--tint);
+      }
+      [data-id] > .api {
+        fill: var(--accent);
+      }
+      .terminal {
+        fill: var(--terminal);
+      }
+      .icon {
+        stroke: var(--accent);
+        stroke-width: 1.8;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        fill: none;
+      }
+      .terminal + .icon,
+      .api + .icon {
+        stroke: var(--on-accent);
+      }
+      .dimmed {
+        opacity: 0.2;
+      }
+      .active .flow {
+        stroke: var(--accent);
+        stroke-width: 3.6;
+      }
+      .active .verb {
+        font-weight: 680;
+        fill: var(--accent);
+      }
+      @media print {
+        nav,
+        p {
+          display: none;
+        }
+        .dimmed {
+          opacity: 1;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <nav aria-label="Highlight a local E2 workflow">
+        <button aria-pressed="true" data-flow="all">All services</button>
+        <button aria-pressed="false" data-flow="seed">Seed data</button>
+        <button aria-pressed="false" data-flow="save">Save an edit</button>
+        <button aria-pressed="false" data-flow="jobs">Run jobs</button>
+        <button aria-pressed="false" data-flow="audit">Audit a change</button>
+        <button aria-pressed="false" data-flow="trace">Trace a request</button>
+      </nav>
+      <p aria-live="polite" id="details">
+        Dashed arrows show what the CLI can start. Solid arrows show how data moves. Choose a workflow to
+        highlight its path.
+      </p>
+      <!-- To refresh the README images, select All services and capture the SVG in each color scheme. -->
+      <div class="diagram">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="900"
+          height="856"
+          viewBox="0 0 900 856"
+          aria-labelledby="title desc"
+          role="img"
+        >
+          <title id="title">How the local E2 services work together</title>
+          <desc id="desc">
+            The e2 CLI starts the API and optional Angular frontend. It runs the Seeder on demand. The Seeder
+            writes to the same local PostgreSQL database used by the E2 API. The frontend calls the API, which
+            uses Redis, sends logs and traces to Loki and Tempo, and publishes messages through local SQS
+            queues. The Worker App, Billing Rules worker and Audit Inbox each consume their own messages.
+          </desc>
+
+          <defs>
+            <marker
+              id="tip"
+              viewBox="0 0 10 10"
+              markerWidth="6"
+              markerHeight="6"
+              refX="8.5"
+              refY="5"
+              orient="auto-start-reverse"
+            >
+              <path d="M0 0 10 5 0 10 2.2 5Z" class="tip" />
+            </marker>
+          </defs>
+          <rect width="900" height="856" class="surface" />
+          <g data-id="startui">
+            <path class="flow" d="M402 60H172" stroke-dasharray="7 8" />
+            <text x="286" y="46" class="verb">can start</text>
+          </g>
+          <g data-id="seedcli">
+            <path class="flow" d="M498 60H728" stroke-dasharray="7 8" />
+            <text x="613" y="46" class="verb">runs on demand</text>
+          </g>
+          <g data-id="startapi">
+            <path class="flow" d="M450 135V212" stroke-dasharray="7 8" />
+            <rect x="446" y="161" width="8" height="27" class="surface" />
+            <text x="450" y="180" class="verb">starts</text>
+          </g>
+          <g data-id="save">
+            <path class="flow" d="M125 136V231Q125 264 158 264H395" />
+            <text x="261" y="248" class="verb">sends edits</text>
+          </g>
+          <g data-id="seedwrite">
+            <path class="flow" d="M775 136V219" />
+            <rect x="771" y="163" width="8" height="27" class="surface" />
+            <text x="775" y="182" class="verb">inserts test data</text>
+          </g>
+          <g data-id="dbio">
+            <path class="flow" d="M505 264H729" marker-start="url(#tip)" />
+            <text x="617" y="248" class="verb">reads &amp; writes</text>
+          </g>
+          <g data-id="logs">
+            <path class="flow" d="M409 297Q357 411 260 411H158Q125 411 125 443" />
+            <text x="230" y="395" class="verb">logs &amp; traces</text>
+          </g>
+          <g data-id="cached">
+            <path class="flow" d="M491 297Q543 411 640 411H742Q775 411 775 443" marker-start="url(#tip)" />
+            <text x="667" y="395" class="verb">cache lookups</text>
+          </g>
+          <g data-id="publish">
+            <path class="flow" d="M450 347V443" />
+            <rect x="446" y="383" width="8" height="27" class="surface" />
+            <text x="450" y="402" class="verb">sends messages</text>
+          </g>
+          <g data-id="jobq">
+            <path class="flow" d="M450 592V597Q450 618 428 618H146Q125 618 125 640V691" />
+            <text x="253" y="604" class="verb">jobs</text>
+          </g>
+          <g data-id="auditq">
+            <path class="flow" d="M450 592V597Q450 618 472 618H754Q775 618 775 640V691" />
+            <text x="650" y="604" class="verb">audit events</text>
+          </g>
+          <g data-id="ruleq">
+            <path class="flow" d="M450 592V642M450 672V691" />
+            <text x="450" y="663" class="verb">rule triggers</text>
+          </g>
+          <g data-id="terminal" transform="translate(450 60)">
+            <rect x="-38" y="-30" width="76" height="60" rx="15" class="terminal" />
+            <g class="icon" transform="scale(1.47) translate(-12 -12)"><path d="m4 6 6 6-6 6m9-1h7" /></g>
+            <text x="0" y="63" class="name">e2 CLI</text>
+          </g>
+          <g data-id="web" transform="translate(125 60)">
+            <circle r="33" />
+            <g class="icon" transform="scale(1.47) translate(-12 -12)">
+              <rect x="2" y="3" width="20" height="18" rx="2.5" />
+              <path d="M2 9h20M6 6h.1M9.5 6h.1" />
+            </g>
+            <text x="0" y="63" class="name">Angular frontend</text>
+          </g>
+          <g data-id="seed" transform="translate(775 60)">
+            <circle r="33" />
+            <g class="icon" transform="scale(1.47) translate(-12 -12)">
+              <path d="M12 22v-7C12 9 8 6 2 6c0 7 3 10 10 10m0-4C12 6 15 3 22 3c0 7-3 10-10 10" />
+            </g>
+            <text x="0" y="63" class="name">Seeder</text>
+          </g>
+          <g data-id="api" transform="translate(450 264)">
+            <circle r="44" class="api" />
+            <g class="icon" transform="scale(1.95) translate(-12 -12)">
+              <path d="m7 6-5 6 5 6m10-12 5 6-5 6M14 3l-4 18" />
+            </g>
+            <text x="0" y="74" class="name">E2 API</text>
+          </g>
+          <g data-id="db" transform="translate(775 264)">
+            <circle r="33" />
+            <g class="icon" transform="scale(1.47) translate(-12 -12)">
+              <ellipse cx="12" cy="5.5" rx="8.5" ry="3.5" />
+              <path d="M3.5 5.5V18c0 5 17 5 17 0V5.5m-17 6c0 5 17 5 17 0" />
+            </g>
+            <text x="0" y="63" class="name">PostgreSQL</text>
+            <text x="0" y="88" class="detail">Local database</text>
+          </g>
+          <g data-id="obs" transform="translate(125 489)">
+            <circle r="33" />
+            <g class="icon" transform="scale(1.47) translate(-12 -12)">
+              <path d="M3 3v18h18M6 14l4-6 4 5 7-9" />
+            </g>
+            <text x="0" y="63" class="name">Grafana</text>
+            <text x="0" y="88" class="detail">Loki &amp; Tempo</text>
+          </g>
+          <g data-id="cache" transform="translate(775 489)">
+            <circle r="33" />
+            <g class="icon" transform="scale(1.47) translate(-12 -12)">
+              <path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5" />
+            </g>
+            <text x="0" y="63" class="name">Redis</text>
+            <text x="0" y="88" class="detail">Application cache</text>
+          </g>
+          <g data-id="queue" transform="translate(450 489)">
+            <circle r="33" />
+            <g class="icon" transform="scale(1.47) translate(-12 -12)">
+              <rect x="2" y="3" height="4" width="20" rx="1.5" />
+              <rect x="2" y="10" height="4" width="16" rx="1.5" />
+              <rect x="2" y="17" height="4" width="12" rx="1.5" />
+            </g>
+            <text x="0" y="63" class="name">SQS queues</text>
+            <text x="0" y="88" class="detail">Local AWS via Floci</text>
+          </g>
+          <g data-id="job" transform="translate(125 738)">
+            <circle r="33" />
+            <g class="icon" transform="scale(1.47) translate(-12 -12)">
+              <path d="M8 5h7q3 0 3 3v4m-3-3 3 3 3-3M16 19H9q-3 0-3-3v-4m-3 3 3-3 3 3" />
+              <circle cx="5" cy="5" r="3" />
+              <circle cx="19" cy="19" r="3" />
+            </g>
+            <text x="0" y="63" class="name">Worker App</text>
+            <text x="0" y="88" class="detail">Background jobs</text>
+          </g>
+          <g data-id="rule" transform="translate(450 738)">
+            <circle r="33" />
+            <g class="icon" transform="scale(1.47) translate(-12 -12)">
+              <path d="m2 7 2 2 4-5m-6 13 2 2 4-5M12 7h10m-10 10h10" />
+            </g>
+            <text x="0" y="63" class="name">Billing Rules</text>
+            <text x="0" y="88" class="detail">Rule evaluations</text>
+          </g>
+          <g data-id="audit" transform="translate(775 738)">
+            <circle r="33" />
+            <g class="icon" transform="scale(1.47) translate(-12 -12)">
+              <path d="M3 10a9 9 0 1 1 1 7M3 4v6h6m3-3v5l3 2" />
+            </g>
+            <text x="0" y="63" class="name">Audit Inbox</text>
+            <text x="0" y="88" class="detail">Field changes</text>
+          </g>
+        </svg>
+      </div>
+    </main>
+    <script>
+      const details = document.getElementById("details");
+      const modes = {
+        all: ["", details.textContent],
+        seed: [
+          "terminal seedcli seed seedwrite db",
+          "The CLI runs the Seeder on demand. It writes test encounters directly to the same local PostgreSQL database the API uses.",
+        ],
+        save: [
+          "web save api dbio db",
+          "Angular sends the edit to the E2 API. The API validates the request and saves the changes in PostgreSQL.",
+        ],
+        jobs: [
+          "api publish queue jobq job ruleq rule",
+          "The Worker App processes jobs from its selected SQS queue. Billing Rules consumes triggers from a separate queue.",
+        ],
+        audit: [
+          "web save api publish queue auditq audit",
+          "The API publishes changes to the local audit queue. Audit Inbox stores the events in SQLite and shows which fields changed.",
+        ],
+        trace: [
+          "web save api logs obs",
+          "Follow an Angular request into the API. The API sends logs to Loki and traces to Tempo, both available in Grafana.",
+        ],
+      };
+      function selectFlow(flow) {
+        const [ids, description] = modes[flow];
+        const included = new Set(ids.split(" "));
+        document.querySelectorAll("[data-id]").forEach((el) => {
+          const match = included.has(el.dataset.id);
+          el.classList.toggle("dimmed", flow !== "all" && !match);
+          el.classList.toggle("active", match);
+        });
+        details.textContent = description;
+        document
+          .querySelectorAll("[data-flow]")
+          .forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.flow === flow)));
+      }
+      document
+        .querySelectorAll("[data-flow]")
+        .forEach((b) => b.addEventListener("click", () => selectFlow(b.dataset.flow)));
+    </script>
+  </body>
+</html>
